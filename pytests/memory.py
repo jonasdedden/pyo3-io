@@ -36,7 +36,7 @@ def main() -> None:
         choices=("BytesIO", "BytesIO-slice", "temporary-file", "raw-file", "readinto-only"),
         required=True,
     )
-    ranges = ("read_exact", "read_bytes")
+    ranges = ("read_bytes", "read_exact", "legacy-exact", "filelike-exact")
     parser.add_argument(
         "--implementation",
         choices=("typed-detached", "typed-bound", "legacy", "filelike", *ranges),

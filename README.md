@@ -143,7 +143,8 @@ makes exactly one Python call, so `Interrupted` is returned rather than retried.
 Many custom readers subclass `io.RawIOBase` and implement only `readinto`. The inherited
 `read(n)` zero-fills a `bytearray(n)`, calls `readinto` and copies the result into a new
 `bytes`. When an object's `read` is inherited from `io.RawIOBase` or `io.BufferedIOBase`, every
-binary read calls `readinto` on a new `bytes` instead, saving the second allocation and the copy.
+binary read of at least 8 KiB calls `readinto` on a new `bytes` instead, saving the second
+allocation and the copy. Below that, the per-call overhead of `readinto` outweighs the copy.
 `read_bytes_exact` fills that `bytes` in place across short reads. A `readinto` that keeps a view
 of its buffer, which the `io` documentation forbids, fails with `InvalidData`, so a returned
 `bytes` can never change afterwards. (Under the limited API before Python 3.11, which lacks the

@@ -22,8 +22,8 @@ mod readinto;
 mod readinto {
     use pyo3::{prelude::*, types::PyBytes};
 
-    pub(crate) fn uses_readinto(_: &Bound<'_, PyAny>) -> PyResult<bool> {
-        Ok(false)
+    pub(crate) fn readinto_threshold(_: &Bound<'_, PyAny>) -> PyResult<usize> {
+        Ok(usize::MAX)
     }
 
     pub(crate) fn read_into_new<'py>(
@@ -31,7 +31,7 @@ mod readinto {
         _: usize,
         _: bool,
     ) -> std::io::Result<(Bound<'py, PyBytes>, usize)> {
-        unreachable!("uses_readinto is always false")
+        unreachable!("readinto_threshold is always usize::MAX")
     }
 }
 mod text;
@@ -96,9 +96,9 @@ pub use aliases::{
 /// Use a [named alias](aliases) rather than spelling out the parameters.
 pub struct PyIO<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: bool> {
     obj: Py<PyAny>,
-    /// Whether binary reads call `readinto` rather than an inherited `RawIOBase.read`, decided
-    /// once at construction; see `readinto.rs`.
-    readinto: bool,
+    /// The smallest binary read made through `readinto` rather than `read`, decided once at
+    /// construction; see `readinto.rs`.
+    min_readinto: usize,
     // `fn() -> P` rather than `P` so the auto traits and variance come from `Py<PyAny>` alone
     payload: PhantomData<fn() -> P>,
 }
@@ -126,7 +126,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             obj: self.obj.clone_ref(py),
-            readinto: self.readinto,
+            min_readinto: self.min_readinto,
             payload: PhantomData,
         })
     }
@@ -160,7 +160,11 @@ where
         Self::check_payload(&obj)?;
         Self::check_capabilities(&obj)?;
         Ok(Self {
-            readinto: READ && !P::IS_TEXT && readinto::uses_readinto(&obj)?,
+            min_readinto: if READ && !P::IS_TEXT {
+                readinto::readinto_threshold(&obj)?
+            } else {
+                usize::MAX
+            },
             obj: obj.unbind(),
             payload: PhantomData,
         })
@@ -267,7 +271,7 @@ where
     pub fn bind<'py>(&self, py: Python<'py>) -> BoundPyIO<'py, P, READ, WRITE, SEEK, FILENO> {
         BoundPyIO {
             obj: self.obj.bind(py).clone(),
-            readinto: self.readinto,
+            min_readinto: self.min_readinto,
             payload: PhantomData,
         }
     }
@@ -276,7 +280,7 @@ where
     pub fn into_bound<'py>(self, py: Python<'py>) -> BoundPyIO<'py, P, READ, WRITE, SEEK, FILENO> {
         BoundPyIO {
             obj: self.obj.into_bound(py),
-            readinto: self.readinto,
+            min_readinto: self.min_readinto,
             payload: PhantomData,
         }
     }
@@ -328,7 +332,7 @@ pub struct BoundPyIO<
     const FILENO: bool,
 > {
     obj: Bound<'py, PyAny>,
-    readinto: bool,
+    min_readinto: usize,
     payload: PhantomData<fn() -> P>,
 }
 
@@ -351,7 +355,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
     fn clone(&self) -> Self {
         Self {
             obj: self.obj.clone(),
-            readinto: self.readinto,
+            min_readinto: self.min_readinto,
             payload: PhantomData,
         }
     }
@@ -371,7 +375,7 @@ where
     pub fn unbind(self) -> PyIO<P, READ, WRITE, SEEK, FILENO> {
         PyIO {
             obj: self.obj.unbind(),
-            readinto: self.readinto,
+            min_readinto: self.min_readinto,
             payload: PhantomData,
         }
     }
