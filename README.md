@@ -65,12 +65,16 @@ the edges: text streams, wrong arguments, objects without a file descriptor.
 | **Features** | | | |
 | `std::io::{Read, Write, Seek}` for binary | ✅ | ✅ | ✅ |
 | Text API counted in characters | ✅ `read_chars`, `write_str` | ❌ | ❌ |
+| Keep a chunk as Python's own `bytes`, no copy into Rust | ✅ `read_bytes`, `read_bytes_exact` | ❌ copy into a `&mut [u8]` | ❌ copy into a `&mut [u8]` |
+| Read a `RawIOBase` that only implements `readinto` | ✅ calls `readinto` from 8 KiB | via `RawIOBase.read`: an extra `bytearray` and copy | via `RawIOBase.read`: an extra `bytearray` and copy |
 | **Performance** (1 MiB, vs. pyo3-io) | | | |
 | `read_to_end` | ✅ | 1.4–2.2× slower | 1.4–2.2× slower |
 | Peak memory, 16 MiB `read_to_end` | ✅ +18 MiB | +33 MiB | +33 MiB |
 | Small (64 B) reads and writes | ✅ | 1.1× slower | 1.5–2.1× slower |
 | Text: read a whole stream | ✅ | 1.8–2.2× slower | 2.3–2.5× slower |
 | Text: write | ✅ | 1.5–2.0× slower | — |
+| Fetch one 16 MiB range, e.g. a Parquet column chunk (`BytesIO` slice, raw file, `readinto`-only reader) | ✅ `read_bytes`: +16 MiB | `read_exact`: 3.4–5.6× slower, +32 MiB | `read_exact`: 3.4–5.5× slower, +32 MiB |
+| `read_to_end` from a `readinto`-only `RawIOBase` | ✅ | 1.8× slower | 1.8× slower |
 | Constructing a wrapper | 🐌 0.16–0.18 µs (type and mode checks at creation) | ✅ 0.08 µs | ✅ 0.05–0.18 µs |
 
 The failure cases are pinned by tests that run the crates side by side
@@ -78,6 +82,14 @@ The failure cases are pinned by tests that run the crates side by side
 [`test_vs_pyo3_filelike.py`](pytests/python/test_vs_pyo3_filelike.py)) and fail if either crate
 changes its behaviour. Performance numbers come from `pytests/bench.py`; the full results are in
 [pytests/README.md](pytests/README.md#measured-results).
+
+For example, a Parquet reader fetches each column chunk as one large range. With
+`read_bytes_exact`, it keeps the `bytes` Python returned: one allocation and no copy into Rust.
+The other crates allocate a Rust buffer as well and copy into it, which takes 3.4–5.6× the CPU time
+and twice the peak memory. A whole `BytesIO` comes back as its own backing object, in 1.4 µs instead
+of 0.9 ms. Many custom readers subclass `io.RawIOBase` and implement only `readinto`, as the `io`
+documentation recommends. For those, the inherited `read` adds a `bytearray` and another copy, and
+pyo3-io avoids that too.
 
 ## Usage
 
