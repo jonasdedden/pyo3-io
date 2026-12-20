@@ -22,6 +22,14 @@ macro_rules! method_link {
 }
 
 macro_rules! operation_doc {
+    (Binary, $family:expr, BoundPyIO, read) => {
+        concat!(
+            operation_doc!(Binary, $family, PyIO, read),
+            "- **Keep a Python `bytes` chunk:** ",
+            method_link!($family, read_bytes),
+            ".\n"
+        )
+    };
     (Binary, $family:expr, $common:ident, read) => {
         concat!(
             "- **Reading:** implements [`Read`](std::io::Read): ",

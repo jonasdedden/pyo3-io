@@ -6,40 +6,64 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyMemoryView};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
-    BoundPyBinaryIO<'_, true, WRITE, SEEK, FILENO>
+impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
+    BoundPyBinaryIO<'py, true, WRITE, SEEK, FILENO>
 {
-    /// One `read(size)` call, handing at most `size` bytes to `consume` without copying them
-    /// first. `consume` is not called on error.
-    fn read_with(&self, size: usize, consume: impl FnOnce(&[u8])) -> io::Result<usize> {
+    /// Calls Python's `read(size)` once and returns up to `size` bytes. A short read is
+    /// valid; for a positive `size`, empty bytes indicate EOF.
+    ///
+    /// Returns the original `bytes` object without copying, or an immutable snapshot of
+    /// any other readable buffer. The result can outlive the reader.
+    ///
+    /// `None` maps to [`io::ErrorKind::WouldBlock`], non-buffers and oversized results to
+    /// [`io::ErrorKind::InvalidData`]. Python exceptions propagate as I/O errors.
+    pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
-        let py = obj.py();
-        let res = obj.call_method1(intern!(py, "read"), (size,))?;
-        if res.is_none() {
-            return Err(Error::would_block_read().into());
-        }
-        // Other buffers may be mutable or strided, so they are copied out with
-        // memoryview.tobytes() rather than borrowed.
-        let snapshot;
-        let bytes = if let Ok(bytes) = res.cast::<PyBytes>() {
-            bytes.as_bytes()
-        } else {
-            snapshot = PyMemoryView::from(&res)
-                .and_then(|view| view.call_method0(intern!(py, "tobytes")))
-                .and_then(|bytes| bytes.cast_into::<PyBytes>().map_err(Into::into))
-                .map_err(Error::wrong_payload::<BinaryPayload>)?;
-            snapshot.as_bytes()
-        };
-        if bytes.len() > size {
-            return Err(Error::OverlongRead {
-                got: bytes.len(),
-                asked: size,
+        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
+        match result.cast_into::<PyBytes>() {
+            Ok(bytes) => {
+                check_size(bytes.as_bytes().len(), size)?;
+                Ok(bytes)
             }
-            .into());
+            Err(err) => snapshot(err.into_inner(), size),
         }
+    }
+
+    fn read_with(&self, size: usize, consume: impl FnOnce(&[u8])) -> io::Result<usize> {
+        let chunk = self.read_bytes(size)?;
+        let bytes = chunk.as_bytes();
         consume(bytes);
         Ok(bytes.len())
     }
+}
+
+fn check_size(got: usize, asked: usize) -> io::Result<()> {
+    if got > asked {
+        return Err(Error::OverlongRead { got, asked }.into());
+    }
+    Ok(())
+}
+
+fn snapshot(result: Bound<'_, PyAny>, size: usize) -> io::Result<Bound<'_, PyBytes>> {
+    if result.is_none() {
+        return Err(Error::would_block_read().into());
+    }
+    let py = result.py();
+    let view = result
+        .cast_into::<PyMemoryView>()
+        .or_else(|err| PyMemoryView::from(&err.into_inner()))
+        .map_err(Error::wrong_payload::<BinaryPayload>)?;
+    // Reject oversized buffers before allocating a copy. len(view) counts elements, not bytes.
+    let nbytes = view
+        .getattr(intern!(py, "nbytes"))
+        .and_then(|n| n.extract::<usize>())
+        .map_err(Error::wrong_payload::<BinaryPayload>)?;
+    check_size(nbytes, size)?;
+    // The buffer may be mutable or strided.
+    Ok(view
+        .call_method0(intern!(py, "tobytes"))
+        .and_then(|bytes| bytes.cast_into::<PyBytes>().map_err(Into::into))
+        .map_err(Error::wrong_payload::<BinaryPayload>)?)
 }
 
 /// The first read size of [`read_to_end`](Read::read_to_end), as std's default buffer.

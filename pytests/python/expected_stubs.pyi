@@ -51,8 +51,9 @@ def bench_construct(obj: Any, implementation: str, count: SupportsIndex) -> None
 
 def bench_read(obj: Any, implementation: str, chunk: SupportsIndex, verify: bool) -> tuple[int, bytes | None]:
     """
-    chunk=0 uses read_to_end; positive chunks reuse one fixed buffer.
-    verify=true copies the complete result, for untimed correctness checks only.
+    read_bytes and read_exact request one range of `chunk` bytes. Other implementations
+    read to EOF using read_to_end (chunk=0) or a reusable buffer (chunk>0).
+    verify=true returns the content for untimed correctness checks only.
     """
 
 def bench_text_read(obj: Any, implementation: str, chunk: SupportsIndex, verify: bool) -> tuple[int, str | None]:

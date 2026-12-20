@@ -6,7 +6,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 
 def peak_rss() -> int:
@@ -31,10 +31,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("debug", "release"), default="release")
     parser.add_argument("--size", type=int, required=True)
-    parser.add_argument("--source", choices=("BytesIO", "temporary-file"), required=True)
+    parser.add_argument(
+        "--source",
+        choices=("BytesIO", "BytesIO-slice", "temporary-file", "raw-file"),
+        required=True,
+    )
+    ranges = ("read_exact", "read_bytes")
     parser.add_argument(
         "--implementation",
-        choices=("typed-detached", "typed-bound", "legacy", "filelike"),
+        choices=("typed-detached", "typed-bound", "legacy", "filelike", *ranges),
         required=True,
     )
     args = parser.parse_args()
@@ -50,11 +55,12 @@ def main() -> None:
     install(args.profile)
     import pyo3_io_tests as ext
 
-    stream: BinaryIO
-    if args.source == "BytesIO":
-        stream = io.BytesIO(b"x" * args.size)
+    stream: IO[bytes]
+    if args.source in ("BytesIO", "BytesIO-slice"):
+        stream = io.BytesIO(b"x" * (args.size + int(args.source == "BytesIO-slice")))
     else:
-        stream = tempfile.TemporaryFile("w+b")  # noqa: SIM115 - closed by `with stream` below
+        buffering = 0 if args.source == "raw-file" else -1
+        stream = tempfile.TemporaryFile("w+b", buffering=buffering)  # noqa: SIM115 - closed below
         # Do not retain a whole Python input allocation for the real-file case.
         block = b"x" * min(args.size, 65536)
         remaining = args.size
@@ -63,8 +69,9 @@ def main() -> None:
         stream.flush()
         stream.seek(0)
     with stream:
+        chunk = args.size if args.implementation in ranges else 0
         before = peak_rss()
-        count, data = ext.bench_read(stream, args.implementation, 0, False)
+        count, data = ext.bench_read(stream, args.implementation, chunk, False)
         if count != args.size or data is not None:
             raise RuntimeError("incorrect benchmark result")
         after = peak_rss()
