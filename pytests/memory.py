@@ -33,7 +33,7 @@ def main() -> None:
     parser.add_argument("--size", type=int, required=True)
     parser.add_argument(
         "--source",
-        choices=("BytesIO", "BytesIO-slice", "temporary-file", "raw-file"),
+        choices=("BytesIO", "BytesIO-slice", "temporary-file", "raw-file", "readinto-only"),
         required=True,
     )
     ranges = ("read_exact", "read_bytes")
@@ -59,7 +59,7 @@ def main() -> None:
     if args.source in ("BytesIO", "BytesIO-slice"):
         stream = io.BytesIO(b"x" * (args.size + int(args.source == "BytesIO-slice")))
     else:
-        buffering = 0 if args.source == "raw-file" else -1
+        buffering = 0 if args.source in ("raw-file", "readinto-only") else -1
         stream = tempfile.TemporaryFile("w+b", buffering=buffering)  # noqa: SIM115 - closed below
         # Do not retain a whole Python input allocation for the real-file case.
         block = b"x" * min(args.size, 65536)
@@ -68,10 +68,13 @@ def main() -> None:
             remaining -= stream.write(block[:remaining])
         stream.flush()
         stream.seek(0)
+    from _readinto_only import ReadintoOnly
+
+    reader = ReadintoOnly(stream.fileno()) if args.source == "readinto-only" else stream
     with stream:
         chunk = args.size if args.implementation in ranges else 0
         before = peak_rss()
-        count, data = ext.bench_read(stream, args.implementation, chunk, False)
+        count, data = ext.bench_read(reader, args.implementation, chunk, False)
         if count != args.size or data is not None:
             raise RuntimeError("incorrect benchmark result")
         after = peak_rss()
