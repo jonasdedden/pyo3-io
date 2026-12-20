@@ -32,7 +32,7 @@ known-first-party = ["pyo3_io_tests", "_extension", "helpers"]
 strict = true
 mypy_path = ["stubs", "python"]
 files = ["."]
-exclude = ["^typecheck/check_bad\\.py$", "^target/"]
+exclude = ["^typecheck/check_bad\\.py$", "^typecheck/pyo3_io_tests-stubs/", "^target/"]
 
 [tool.basedpyright]
 include = ["."]

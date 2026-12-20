@@ -1,5 +1,7 @@
 from _typeshed import ReadableBuffer
-from typing import Any, Protocol
+from typing import Any, Protocol, SupportsIndex
+
+__all__ = ["SupportsBinaryFileno", "SupportsBinaryRead", "SupportsBinaryReadSeek", "SupportsBinaryReadWrite", "SupportsBinaryReadWriteSeekFileno", "SupportsBinaryWrite", "SupportsTextFileno", "SupportsTextRead", "SupportsTextReadSeek", "SupportsTextReadWrite", "SupportsTextWrite", "bench_construct", "bench_read", "bench_text_read", "bench_text_write", "bench_write", "binary_everything", "binary_fileno", "binary_fileno_via_as_raw_fd", "binary_read_all", "binary_read_all_bound", "binary_read_exactly", "binary_read_write", "binary_seek_roundtrip", "binary_write", "filelike_fileno", "filelike_read_all", "filelike_read_once", "filelike_text_as_bytes", "filelike_text_read_all", "filelike_write", "legacy_fileno", "legacy_read_all", "legacy_read_all_text", "legacy_read_once", "legacy_write", "read_on_another_thread", "text_fileno", "text_read_all", "text_read_chars", "text_read_write", "text_seek_roundtrip", "text_write"]
 
 class SupportsBinaryFileno(Protocol):
     def fileno(self, /) -> int: ...
@@ -42,29 +44,29 @@ class SupportsTextReadWrite(Protocol):
 class SupportsTextWrite(Protocol):
     def write(self, data: str, /) -> int | None: ...
 
-def bench_construct(obj: Any, implementation: str, count: int) -> None:
+def bench_construct(obj: Any, implementation: str, count: SupportsIndex) -> None:
     """
     Measures only construction and destruction, without performing an I/O operation.
     """
 
-def bench_read(obj: Any, implementation: str, chunk: int, verify: bool) -> tuple[int, bytes | None]:
+def bench_read(obj: Any, implementation: str, chunk: SupportsIndex, verify: bool) -> tuple[int, bytes | None]:
     """
     chunk=0 uses read_to_end; positive chunks reuse one fixed buffer.
     verify=true copies the complete result, for untimed correctness checks only.
     """
 
-def bench_text_read(obj: Any, implementation: str, chunk: int, verify: bool) -> tuple[int, str | None]:
+def bench_text_read(obj: Any, implementation: str, chunk: SupportsIndex, verify: bool) -> tuple[int, str | None]:
     """
     chunk=0 reads the whole stream; positive chunks are typed-only `read_chars` calls.
     Returns the UTF-8 length, and with verify=true also the text.
     """
 
-def bench_text_write(obj: Any, implementation: str, data: str, count: int, flush: bool) -> int:
+def bench_text_write(obj: Any, implementation: str, data: str, count: SupportsIndex, flush: bool) -> int:
     """
     Constructs once and writes `data` `count` times; filelike has no text writer.
     """
 
-def bench_write(obj: Any, implementation: str, data: bytes, count: int, flush: bool) -> int:
+def bench_write(obj: Any, implementation: str, data: bytes, count: SupportsIndex, flush: bool) -> int:
     """
     Constructs once and reuses the borrowed input slice; flush is identical for all paths.
     """
@@ -87,7 +89,7 @@ def binary_read_all_bound(file: SupportsBinaryRead) -> bytes:
     The same read with the token held throughout: no attaching happens inside the loop.
     """
 
-def binary_read_exactly(file: SupportsBinaryRead, n: int) -> bytes:
+def binary_read_exactly(file: SupportsBinaryRead, n: SupportsIndex) -> bytes:
     """
     One `read(n)` into a fixed buffer: exactly the bytes Python handed over.
     """
@@ -172,14 +174,14 @@ def text_read_all(file: SupportsTextRead) -> str:
     Reads the whole stream as text using bounded character reads.
     """
 
-def text_read_chars(file: SupportsTextRead, n: int) -> str:
+def text_read_chars(file: SupportsTextRead, n: SupportsIndex) -> str:
     """
     Reads at most `n` **characters**, the unit Python counts a text read in.
     """
 
 def text_read_write(file: SupportsTextReadWrite, text: str) -> int: ...
 
-def text_seek_roundtrip(file: SupportsTextReadSeek, n: int) -> tuple[str, str]:
+def text_seek_roundtrip(file: SupportsTextReadSeek, n: SupportsIndex) -> tuple[str, str]:
     """
     Uses `tell` to make a cookie and `seek_to` to come back to it.
     """
