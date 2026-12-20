@@ -1,6 +1,6 @@
 //! [`std::io`] implementations for binary files, which pass bytes through undecoded.
 
-use crate::{BinaryPayload, BoundPyBinaryIO, Error, PyBinaryIO};
+use crate::{readinto, BinaryPayload, BoundPyBinaryIO, Error, PyBinaryIO};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyMemoryView};
@@ -9,37 +9,43 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     BoundPyBinaryIO<'py, true, WRITE, SEEK, FILENO>
 {
-    /// Calls Python's `read(size)` once and returns up to `size` bytes. A short read is
+    /// Reads up to `size` bytes with one Python call and returns them. A short read is
     /// valid; for a positive `size`, empty bytes indicate EOF.
     ///
-    /// Returns the original `bytes` object without copying, or an immutable snapshot of
-    /// any other readable buffer. The result can outlive the reader.
+    /// Usually this is `read(size)`, and the original `bytes` object is returned without
+    /// copying, or an immutable snapshot of any other readable buffer. If the object's `read`
+    /// is inherited from `io.RawIOBase` or `io.BufferedIOBase`, which delegate to `readinto`,
+    /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
+    /// That is decided once, when the wrapper is created.
+    /// The result can outlive the reader.
     ///
     /// `None` maps to [`io::ErrorKind::WouldBlock`], non-buffers and oversized results to
-    /// [`io::ErrorKind::InvalidData`]. Python exceptions propagate as I/O errors, and an
-    /// `InterruptedError` is returned as [`io::ErrorKind::Interrupted`] rather than retried.
+    /// [`io::ErrorKind::InvalidData`], as does a `readinto` that keeps a reference to its
+    /// buffer. Python exceptions propagate as I/O errors, and an `InterruptedError` is
+    /// returned as [`io::ErrorKind::Interrupted`] rather than retried.
     ///
     /// To get exactly `size` bytes, use [`read_bytes_exact`](Self::read_bytes_exact). A
     /// detached reader can use these methods through [`bind`](crate::PyIO::bind).
     pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
-        let obj = self.as_py_object();
-        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
-        match result.cast_into::<PyBytes>() {
-            Ok(bytes) => {
-                check_size(bytes.as_bytes().len(), size)?;
-                Ok(bytes)
-            }
-            Err(err) => snapshot(err.into_inner(), size),
+        let (bytes, len) = self.read_chunk(size)?;
+        if len == bytes.as_bytes().len() {
+            return Ok(bytes);
         }
+        Ok(PyBytes::new(bytes.py(), &bytes.as_bytes()[..len]))
     }
 
-    /// Returns exactly `size` bytes, calling [`read_bytes`](Self::read_bytes) until they have
-    /// arrived and retrying [`io::ErrorKind::Interrupted`], as [`Read::read_exact`] does.
+    /// Returns exactly `size` bytes, reading until they have arrived and retrying
+    /// [`io::ErrorKind::Interrupted`], as [`Read::read_exact`] does.
     ///
-    /// If the first call returns the full range, its result is returned without copying.
-    /// Otherwise the pieces are joined into one new `bytes`. EOF before `size` bytes fails
+    /// Through `read`, a full first result is returned without copying; otherwise the pieces
+    /// are joined into one new `bytes`. Through `readinto` (see [`read_bytes`](Self::read_bytes)),
+    /// every call fills the remainder of the same new `bytes`. EOF before `size` bytes fails
     /// with [`io::ErrorKind::UnexpectedEof`]; what was read before an error is lost.
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
+        let obj = self.as_py_object();
+        if size > 0 && self.readinto {
+            return Ok(readinto::read_into_new(obj, size, true)?.0);
+        }
         let mut chunks = Vec::new();
         let mut got = 0;
         while got < size {
@@ -54,7 +60,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
             }
             chunks.push(chunk);
         }
-        Ok(PyBytes::new_with(self.as_py_object().py(), size, |out| {
+        Ok(PyBytes::new_with(obj.py(), size, |out| {
             let mut rest = out;
             for chunk in &chunks {
                 let (head, tail) = rest.split_at_mut(chunk.as_bytes().len());
@@ -65,11 +71,29 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
         })?)
     }
 
+    /// One read of at most `size` bytes: a `bytes` whose first `len` bytes are the data.
+    #[inline]
+    fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
+        let obj = self.as_py_object();
+        if self.readinto {
+            return readinto::read_into_new(obj, size, false);
+        }
+        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
+        let bytes = match result.cast_into::<PyBytes>() {
+            Ok(bytes) => {
+                check_size(bytes.as_bytes().len(), size)?;
+                bytes
+            }
+            Err(err) => snapshot(err.into_inner(), size)?,
+        };
+        let len = bytes.as_bytes().len();
+        Ok((bytes, len))
+    }
+
     fn read_with(&self, size: usize, consume: impl FnOnce(&[u8])) -> io::Result<usize> {
-        let chunk = self.read_bytes(size)?;
-        let bytes = chunk.as_bytes();
-        consume(bytes);
-        Ok(bytes.len())
+        let (chunk, len) = self.read_chunk(size)?;
+        consume(&chunk.as_bytes()[..len]);
+        Ok(len)
     }
 }
 

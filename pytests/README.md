@@ -82,7 +82,7 @@ Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytes
 
 ### Keeping a 16 MiB binary range
 
-`--ranges` compares two bound readers when Python supplies the full range in one call.
+`--ranges` compares two bound reads when Python supplies the full range in one call.
 `read_exact` fills a new zeroed `Vec`; `read_bytes` keeps Python's immutable result.
 Neither path scans the data. The benchmark checks the contents separately, outside timing.
 
@@ -97,3 +97,18 @@ Python still allocates the chunk; `read_bytes` avoids the second allocation and 
 These are process CPU times, not disk latency: median of nine ten-call means in a release build
 on Linux, Intel Core Ultra 7 258V, CPython 3.14.10. RSS growth is measured in a fresh process
 per case with the input already in place.
+
+#### `readinto`-only readers
+
+The `readinto-only` source is an `io.RawIOBase` subclass that implements only `readinto`, with
+`os.readv` on the same unbuffered file. Its inherited `read` copies through a `bytearray`, so
+the crate now calls `readinto` on a fresh `bytes` instead. Before and after, measured in the same
+session (the machine was less loaded than for the table above):
+
+| `readinto-only`, 16 MiB | CPU before | CPU after | peak RSS growth before | after |
+|---|---:|---:|---:|---:|
+| `read_bytes` | 4,109 µs | 1,666 µs | +32.0 MiB | +16.0 MiB |
+| `read_exact` | 5,053 µs | 4,024 µs | +32.1 MiB | +31.9 MiB |
+
+`read_exact` still copies once into its zeroed `Vec`. Rust memory is never handed to Python:
+a `readinto` could keep a view of it after the call returns.

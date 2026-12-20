@@ -103,7 +103,11 @@ def construct_cases(
 
 
 def binary_cases(
-    ext: Any, stream: BinaryIO, data: bytes, chunk: int, names: tuple[str, ...] = IMPLEMENTATIONS
+    ext: Any,
+    stream: BinaryIO | io.RawIOBase,
+    data: bytes,
+    chunk: int,
+    names: tuple[str, ...] = IMPLEMENTATIONS,
 ) -> dict[str, tuple[Step, Step, Step]]:
     def case(name: str) -> tuple[Step, Step, Step]:
         return (
@@ -225,10 +229,13 @@ def main() -> None:
         # CPython can share the backing bytes only when reading the entire BytesIO.
         with tempfile.TemporaryFile("w+b", buffering=0) as raw:
             raw.write(data)
-            sources: dict[str, BinaryIO] = {
+            from _readinto_only import ReadintoOnly
+
+            sources: dict[str, BinaryIO | io.RawIOBase] = {
                 "BytesIO": io.BytesIO(data),
                 "BytesIO-slice": io.BytesIO(data + b"x"),
                 "raw-file": raw,
+                "readinto-only": ReadintoOnly(raw.fileno()),
             }
             for source, reader in sources.items():
                 report(

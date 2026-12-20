@@ -54,6 +54,14 @@ pub enum Error {
         asked: usize,
     },
 
+    /// `readinto` kept a view of the buffer it was given, so the data read into it could still
+    /// change. The `io` documentation forbids keeping a reference to the buffer.
+    #[error(
+        "readinto() kept a reference to the buffer it was given; the io documentation \
+         requires implementations not to retain it"
+    )]
+    RetainedBuffer,
+
     /// A text `read` returned more Unicode characters than requested.
     #[error("read() returned {got} characters after being asked for at most {asked}")]
     OverlongTextRead {
@@ -170,6 +178,7 @@ impl From<Error> for io::Error {
             Error::WouldBlock { .. } => io::ErrorKind::WouldBlock,
             Error::WrongPayload { .. }
             | Error::OverlongRead { .. }
+            | Error::RetainedBuffer
             | Error::OverlongTextRead { .. }
             | Error::ImpossibleWriteCount { .. } => io::ErrorKind::InvalidData,
             Error::WroteNothing { .. } => io::ErrorKind::WriteZero,
