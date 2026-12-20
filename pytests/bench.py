@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 IMPLEMENTATIONS: tuple[str, ...] = ("typed-detached", "typed-bound", "legacy", "filelike")
+RANGE_READS = ("read_exact", "read_bytes")
 TYPED: tuple[str, ...] = IMPLEMENTATIONS[:2]
 # pyo3-filelike has no text writer.
 TEXT_WRITERS: tuple[str, ...] = IMPLEMENTATIONS[:3]
@@ -41,6 +42,7 @@ def report(
     cases: dict[str, tuple[Step, Step, Step]],
     args: argparse.Namespace,
     divisor: float = 1,
+    clock: Callable[[], int] = time.perf_counter_ns,
 ) -> None:
     """Cases are (reset, call, check); only call is timed. Reports the median of repeat means,
     rotating implementation order between repeats."""
@@ -76,9 +78,9 @@ def report(
             elapsed = 0
             for _ in range(args.iterations):
                 reset()
-                start = time.perf_counter_ns()
+                start = clock()
                 call()
-                elapsed += time.perf_counter_ns() - start
+                elapsed += clock() - start
             samples[name].append(elapsed / args.iterations / divisor / 1000)
     for name, values in samples.items():
         print(
@@ -101,7 +103,7 @@ def construct_cases(
 
 
 def binary_cases(
-    ext: Any, stream: BinaryIO, data: bytes, chunk: int
+    ext: Any, stream: BinaryIO, data: bytes, chunk: int, names: tuple[str, ...] = IMPLEMENTATIONS
 ) -> dict[str, tuple[Step, Step, Step]]:
     def case(name: str) -> tuple[Step, Step, Step]:
         return (
@@ -110,7 +112,7 @@ def binary_cases(
             lambda: check_equal(ext.bench_read(stream, name, chunk, True), (len(data), data)),
         )
 
-    return {name: case(name) for name in IMPLEMENTATIONS}
+    return {name: case(name) for name in names}
 
 
 def text_read_cases(
@@ -180,6 +182,9 @@ def main() -> None:
     parser.add_argument("--profile", choices=("release", "debug"), default="release")
     parser.add_argument("--quick", action="store_true", help="small CI/smoke workload")
     parser.add_argument(
+        "--ranges", action="store_true", help="compare CPU time for read_exact and read_bytes only"
+    )
+    parser.add_argument(
         "--memory", action="store_true", help="fresh-process peak RSS for binary bulk reads"
     )
     parser.add_argument("--repeats", type=positive, help="repeat means (default 5)")
@@ -215,6 +220,26 @@ def main() -> None:
     print("one adapter construction. legacy-checked is pyo3-file's py_with_requirements.\n")
 
     data: bytes = (bytes(range(256)) * ((size + 255) // 256))[:size]
+    if args.ranges:
+        print("Process CPU time for one requested range, excluding seek and verification.")
+        # CPython can share the backing bytes only when reading the entire BytesIO.
+        with tempfile.TemporaryFile("w+b", buffering=0) as raw:
+            raw.write(data)
+            sources: dict[str, BinaryIO] = {
+                "BytesIO": io.BytesIO(data),
+                "BytesIO-slice": io.BytesIO(data + b"x"),
+                "raw-file": raw,
+            }
+            for source, reader in sources.items():
+                report(
+                    f"{source} range {size}B",
+                    binary_cases(ext, reader, data, size, RANGE_READS),
+                    args,
+                    clock=time.process_time_ns,
+                )
+        report_memory(args, size, tuple(sources), RANGE_READS)
+        return
+
     with io.BytesIO(data) as memory, tempfile.TemporaryFile("w+b") as disk:
         disk.write(data)
         disk.flush()
@@ -258,10 +283,16 @@ def main() -> None:
                 text_write_cases(ext, text_block, count),
                 args,
             )
+    report_memory(args, size, ("BytesIO", "temporary-file"), IMPLEMENTATIONS)
+
+
+def report_memory(
+    args: argparse.Namespace, size: int, sources: tuple[str, ...], names: tuple[str, ...]
+) -> None:
     if args.memory:
         print("\nBinary bulk-read peak process RSS, one fresh process per case.")
-        for source in ("BytesIO", "temporary-file"):
-            for name in IMPLEMENTATIONS:
+        for source in sources:
+            for name in names:
                 result = subprocess.run(
                     [
                         sys.executable,

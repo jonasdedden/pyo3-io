@@ -39,6 +39,97 @@ reader = Reader()
 }
 
 #[test]
+fn read_bytes_keeps_the_original_bytes_and_snapshots_other_buffers() {
+    Python::initialize();
+    Python::attach(|py| {
+        let module = PyModule::from_code(
+            py,
+            c"
+class Reader:
+    data = bytearray(b'abcdef')
+    original = bytes(data)
+    chunks = iter([original, data, memoryview(data)[::-2]])
+    def read(self, size):
+        return next(self.chunks)
+reader = Reader()
+",
+            c"chunks.py",
+            c"chunks",
+        )
+        .unwrap();
+        let obj = module.getattr("reader").unwrap();
+        let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
+        let original = file.read_bytes(6).unwrap();
+        assert!(original.is(obj.getattr("original").unwrap()));
+        let mutable = file.read_bytes(6).unwrap();
+        let strided = file.read_bytes(3).unwrap();
+        drop(file);
+        obj.getattr("data")
+            .unwrap()
+            .call_method0("reverse")
+            .unwrap();
+        assert_eq!(mutable.as_bytes(), b"abcdef");
+        assert_eq!(strided.as_bytes(), b"fdb");
+    });
+}
+
+#[test]
+fn read_bytes_propagates_errors_without_retrying() {
+    let file = reader(
+        "[None, 'text', b'abc', memoryview(array('I', [1, 2])), \
+         InterruptedError(), PermissionError('denied')]",
+    );
+    Python::attach(|py| {
+        let file = file.into_bound(py);
+        for kind in [
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::PermissionDenied,
+        ] {
+            assert_eq!(file.read_bytes(2).unwrap_err().kind(), kind);
+        }
+    });
+}
+
+#[test]
+fn read_bytes_exact_joins_short_reads_and_retries_interruptions() {
+    let file = reader("[b'ab', InterruptedError(), bytearray(b'cd'), b'e', b'fg']");
+    Python::attach(|py| {
+        let file = file.into_bound(py);
+        assert_eq!(file.read_bytes_exact(5).unwrap().as_bytes(), b"abcde");
+        // A zero-size request makes no call; the reader rejects size 0.
+        assert!(file.read_bytes_exact(0).unwrap().as_bytes().is_empty());
+        assert_eq!(
+            file.read_bytes_exact(3).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    });
+    let file = reader("[b'a', PermissionError('denied')]");
+    Python::attach(|py| {
+        let err = file.into_bound(py).read_bytes_exact(2).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    });
+}
+
+#[test]
+fn read_bytes_exact_asks_for_the_remainder_and_keeps_a_full_first_read() {
+    Python::initialize();
+    Python::attach(|py| {
+        let (file, reader) = recording_reader(py, 6);
+        let file = file.into_bound(py);
+        let whole = file.read_bytes_exact(4).unwrap();
+        assert_eq!(whole.as_bytes(), &[0, 1, 2, 3]);
+        assert_eq!(asked(&reader), [4]);
+        let err = file.read_bytes_exact(4).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(asked(&reader), [4, 4, 2]);
+    });
+}
+
+#[test]
 fn buffers_are_raw_bytes_not_integer_sequences() {
     Python::initialize();
     for expression in [
@@ -182,17 +273,27 @@ reader = Reader((bytes(range(256)) * ({len} // 256 + 1))[:{len}])
     (PyBinaryRead::py_new(reader.clone()).unwrap(), reader)
 }
 
+fn asked(reader: &Bound<'_, PyAny>) -> Vec<usize> {
+    reader.getattr("sizes").unwrap().extract().unwrap()
+}
+
+#[test]
+fn read_bytes_makes_one_call_even_for_zero_short_reads_and_eof() {
+    Python::initialize();
+    Python::attach(|py| {
+        let (file, reader) = recording_reader(py, 3);
+        let file = file.into_bound(py);
+        assert!(file.read_bytes(0).unwrap().as_bytes().is_empty());
+        assert_eq!(file.read_bytes(8).unwrap().as_bytes(), &[0, 1, 2]);
+        assert!(file.read_bytes(1).unwrap().as_bytes().is_empty());
+        assert_eq!(asked(&reader), [0, 8, 1]);
+    });
+}
+
 #[test]
 fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
     Python::initialize();
     Python::attach(|py| {
-        let asked = |reader: &Bound<'_, PyAny>| {
-            reader
-                .getattr("sizes")
-                .unwrap()
-                .extract::<Vec<usize>>()
-                .unwrap()
-        };
         let len = 4 << 20;
         let (file, reader) = recording_reader(py, len);
         let mut out = Vec::new();

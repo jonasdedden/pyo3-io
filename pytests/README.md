@@ -17,6 +17,7 @@ PYO3_INTROSPECTION=/path/to/pyo3-introspection ./pytests/run-tests.sh --stubs
 python pytests/bench.py --quick
 python pytests/bench.py --profile release
 python pytests/bench.py --memory --size 8388608
+python3 pytests/bench.py --ranges --memory --size 16777216 --repeats 9
 ```
 
 `--stubs` needs a PyO3 stub generator with `attach_to_root` support, and `pyright`. `bench.py` reports the median and spread of each workload; `--filter TEXT` runs only those whose label contains `TEXT`. `--memory` reports the peak process RSS of each binary bulk read, one fresh subprocess per case (Linux and macOS only).
@@ -78,3 +79,21 @@ Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytes
 |---|---:|---:|---:|---:|
 | `io.BytesIO` | +17.9 MiB | +18.4 MiB | +32.6 MiB | +32.5 MiB |
 | buffered temporary file | +18.3 MiB | +17.9 MiB | +32.7 MiB | +32.7 MiB |
+
+### Keeping a 16 MiB binary range
+
+`--ranges` compares two bound readers when Python supplies the full range in one call.
+`read_exact` fills a new zeroed `Vec`; `read_bytes` keeps Python's immutable result.
+Neither path scans the data. The benchmark checks the contents separately, outside timing.
+
+| Source | `read_exact` CPU | `read_bytes` CPU | `read_exact` peak RSS growth | `read_bytes` peak RSS growth |
+|---|---:|---:|---:|---:|
+| `BytesIO`, entire stream | 1,312 µs | 2.5 µs | +15.9 MiB | +0.0 MiB |
+| `BytesIO`, first 16 MiB of a longer stream | 6,426 µs | 1,124 µs | +31.7 MiB | +15.7 MiB |
+| Unbuffered temporary file, warm cache | 6,051 µs | 1,761 µs | +31.6 MiB | +15.9 MiB |
+
+CPython can reuse the backing `bytes` for a whole `BytesIO` read. For a slice or a raw file,
+Python still allocates the chunk; `read_bytes` avoids the second allocation and copy in Rust.
+These are process CPU times, not disk latency: median of nine ten-call means in a release build
+on Linux, Intel Core Ultra 7 258V, CPython 3.14.10. RSS growth is measured in a fresh process
+per case with the input already in place.

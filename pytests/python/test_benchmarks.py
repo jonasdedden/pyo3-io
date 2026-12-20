@@ -50,6 +50,13 @@ class BenchmarkTests(unittest.TestCase):
                         (len(data), None),
                     )
 
+    def test_range_reads_stop_at_the_requested_size(self) -> None:
+        for implementation in ("read_bytes", "read_exact"):
+            stream = ObservedBytesIO(b"abcdef")
+            self.assertEqual(ext.bench_read(stream, implementation, 3, True), (3, b"abc"))
+            self.assertEqual(ext.bench_read(stream, implementation, 3, False), (3, None))
+            self.assertEqual(stream.reads, 2)
+
     def test_write_repetition_and_flush(self) -> None:
         for implementation in IMPLEMENTATIONS:
             for flush in (False, True):

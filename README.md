@@ -120,6 +120,26 @@ fn copy(mut from: PyBinaryRead, mut to: PyBinaryWrite) -> PyResult<u64> {
 }
 ```
 
+### Keep a binary chunk without copying it
+
+On a bound binary reader, `read_bytes(size)` calls Python's `read(size)` once. It returns the
+original `bytes` object or takes an immutable snapshot of another buffer, such as a `bytearray`
+or strided `memoryview`. A short read is valid. `read_bytes_exact(size)` keeps reading until
+it has exactly `size` bytes; it is still zero-copy when the first call returns them all.
+
+```rust,no_run
+use pyo3::{prelude::*, pybacked::PyBackedBytes};
+use pyo3_io::PyBinaryRead;
+
+fn next_chunk(py: Python<'_>, source: &PyBinaryRead) -> std::io::Result<PyBackedBytes> {
+    let chunk = source.bind(py).read_bytes(8 * 1024 * 1024)?;
+    Ok(chunk.into()) // keep the bytes accessible as &[u8] even after detaching
+}
+```
+
+For a positive request, empty bytes mean EOF. `None` means `WouldBlock`, not EOF. Each call
+makes exactly one Python call, so `Interrupted` is returned rather than retried.
+
 ### Text streams count characters
 
 Text wrappers deliberately don't implement `std::io`. Python text is characters, not bytes, so

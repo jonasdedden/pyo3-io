@@ -72,8 +72,9 @@ fn read<R: Read>(mut file: R, chunk: usize, verify: bool) -> std::io::Result<(us
     Ok((count, result))
 }
 
-/// chunk=0 uses read_to_end; positive chunks reuse one fixed buffer.
-/// verify=true copies the complete result, for untimed correctness checks only.
+/// read_bytes and read_exact request one range of `chunk` bytes. Other implementations
+/// read to EOF using read_to_end (chunk=0) or a reusable buffer (chunk>0).
+/// verify=true returns the content for untimed correctness checks only.
 #[pyfunction]
 pub fn bench_read(
     obj: Bound<'_, PyAny>,
@@ -85,6 +86,18 @@ pub fn bench_read(
         return Err(PyValueError::new_err("chunk exceeds maximum buffer size"));
     }
     let (count, data) = match implementation {
+        "read_bytes" => {
+            let file = obj.extract::<PyBinaryRead>()?.into_bound(obj.py());
+            let data = file.read_bytes(chunk)?;
+            let count = std::hint::black_box(data.as_bytes()).len();
+            return Ok((count, verify.then(|| data.unbind())));
+        }
+        "read_exact" => {
+            let mut file = obj.extract::<PyBinaryRead>()?.into_bound(obj.py());
+            let mut data = vec![0; chunk];
+            file.read_exact(&mut data)?;
+            (std::hint::black_box(data.as_slice()).len(), data)
+        }
         "typed-detached" => read(obj.extract::<PyBinaryRead>()?, chunk, verify)?,
         "typed-bound" => read(
             obj.extract::<PyBinaryRead>()?.into_bound(obj.py()),

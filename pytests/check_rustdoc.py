@@ -233,6 +233,9 @@ def check_summary(docs: Docs, name: str, capabilities: tuple[str, ...]) -> None:
     for capability in capabilities:
         allowed |= groups[capability]
         required |= groups[capability]
+    if bound and kind == "Binary" and "Read" in capabilities:
+        allowed |= {"read_bytes", "read_bytes_exact"}
+        required |= {"read_bytes", "read_bytes_exact"}
     methods = {method for _, method in operations}
     require(required <= methods, f"{name}: missing summary methods {required - methods}")
     require(methods <= allowed, f"{name}: unrequested summary methods {methods - allowed}")
