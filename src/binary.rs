@@ -16,7 +16,11 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// any other readable buffer. The result can outlive the reader.
     ///
     /// `None` maps to [`io::ErrorKind::WouldBlock`], non-buffers and oversized results to
-    /// [`io::ErrorKind::InvalidData`]. Python exceptions propagate as I/O errors.
+    /// [`io::ErrorKind::InvalidData`]. Python exceptions propagate as I/O errors, and an
+    /// `InterruptedError` is returned as [`io::ErrorKind::Interrupted`] rather than retried.
+    ///
+    /// There is no exact-length variant: to fill a range, call again until it is complete
+    /// or EOF. A detached reader can use this method through [`bind`](crate::PyIO::bind).
     pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;

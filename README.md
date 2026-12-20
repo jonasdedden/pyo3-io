@@ -136,7 +136,8 @@ fn next_chunk(py: Python<'_>, source: &PyBinaryRead) -> std::io::Result<PyBacked
 }
 ```
 
-For a positive request, empty bytes mean EOF. `None` means `WouldBlock`, not EOF.
+For a positive request, empty bytes mean EOF. `None` means `WouldBlock`, not EOF. Each call
+makes exactly one Python call, so `Interrupted` is returned rather than retried.
 
 ### Text streams count characters
 
