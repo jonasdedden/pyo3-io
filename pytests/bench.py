@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 IMPLEMENTATIONS: tuple[str, ...] = ("typed-detached", "typed-bound", "legacy", "filelike")
-RANGE_READS = ("read_exact", "read_bytes")
+RANGE_READS = ("read_bytes", "read_exact", "legacy-exact", "filelike-exact")
 TYPED: tuple[str, ...] = IMPLEMENTATIONS[:2]
 # pyo3-filelike has no text writer.
 TEXT_WRITERS: tuple[str, ...] = IMPLEMENTATIONS[:3]
@@ -90,7 +90,7 @@ def report(
 
 
 def construct_cases(
-    ext: Any, stream: BinaryIO, constructors: int
+    ext: Any, stream: BinaryIO | io.RawIOBase, constructors: int
 ) -> dict[str, tuple[Step, Step, Step]]:
     def case(name: str) -> tuple[Step, Step, Step]:
         return (
@@ -186,7 +186,9 @@ def main() -> None:
     parser.add_argument("--profile", choices=("release", "debug"), default="release")
     parser.add_argument("--quick", action="store_true", help="small CI/smoke workload")
     parser.add_argument(
-        "--ranges", action="store_true", help="compare CPU time for read_exact and read_bytes only"
+        "--ranges",
+        action="store_true",
+        help="CPU time and memory for one range: read_bytes vs read_exact (also via pyo3-file/filelike)",
     )
     parser.add_argument(
         "--memory", action="store_true", help="fresh-process peak RSS for binary bulk reads"
@@ -247,22 +249,27 @@ def main() -> None:
         report_memory(args, size, tuple(sources), RANGE_READS)
         return
 
+    from _readinto_only import ReadintoOnly
+
+    def read_reports(source: str, stream: BinaryIO | io.RawIOBase) -> None:
+        report(
+            f"{source} construction (read capability)",
+            construct_cases(ext, stream, constructors),
+            args,
+            divisor=constructors,
+        )
+        for chunk in [0, *chunks]:
+            report(
+                f"{source} read {size}B chunk={chunk or 'all'}",
+                binary_cases(ext, stream, data, chunk),
+                args,
+            )
+
     with io.BytesIO(data) as memory, tempfile.TemporaryFile("w+b") as disk:
         disk.write(data)
         disk.flush()
         for source, stream in (("BytesIO", memory), ("temporary-file", disk)):
-            report(
-                f"{source} construction (read capability)",
-                construct_cases(ext, stream, constructors),
-                args,
-                divisor=constructors,
-            )
-            for chunk in [0, *chunks]:
-                report(
-                    f"{source} read {size}B chunk={chunk or 'all'}",
-                    binary_cases(ext, stream, data, chunk),
-                    args,
-                )
+            read_reports(source, stream)
             for chunk in [size, *chunks]:
                 block = data[: min(chunk, size)]
                 count = max(1, size // len(block))
@@ -272,6 +279,10 @@ def main() -> None:
                         write_cases(ext, stream, block, count, flush),
                         args,
                     )
+    # A RawIOBase subclass with only readinto, over an unbuffered file; it cannot write.
+    with tempfile.TemporaryFile("w+b", buffering=0) as raw:
+        raw.write(data)
+        read_reports("readinto-only", ReadintoOnly(raw.fileno()))
     for kind, pattern in (("ASCII", "hello world\n"), ("Unicode", "héλ🙂\n")):
         text = (pattern * ((size + len(pattern) - 1) // len(pattern)))[:size]
         encoded = len(text.encode())

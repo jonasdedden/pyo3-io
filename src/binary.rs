@@ -16,7 +16,9 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// copying, or an immutable snapshot of any other readable buffer. If the object's `read`
     /// is inherited from `io.RawIOBase` or `io.BufferedIOBase`, which delegate to `readinto`,
     /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
-    /// That is decided once, when the wrapper is created.
+    /// For `RawIOBase` that happens from 8 KiB, below which `readinto`'s per-call overhead
+    /// outweighs the copy. Which `read` the object inherits is checked once, when the wrapper
+    /// is created.
     /// The result can outlive the reader.
     ///
     /// `None` maps to [`io::ErrorKind::WouldBlock`], non-buffers and oversized results to
@@ -43,7 +45,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// with [`io::ErrorKind::UnexpectedEof`]; what was read before an error is lost.
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
-        if size > 0 && self.readinto {
+        if size > 0 && self.reads_into(size) {
             return Ok(readinto::read_into_new(obj, size, true)?.0);
         }
         let mut chunks = Vec::new();
@@ -71,11 +73,17 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
         })?)
     }
 
+    /// Whether to read `size` bytes through `readinto` rather than `read`.
+    #[inline]
+    fn reads_into(&self, size: usize) -> bool {
+        size >= self.min_readinto
+    }
+
     /// One read of at most `size` bytes: a `bytes` whose first `len` bytes are the data.
     #[inline]
     fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
         let obj = self.as_py_object();
-        if self.readinto {
+        if self.reads_into(size) {
             return readinto::read_into_new(obj, size, false);
         }
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;

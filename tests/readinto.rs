@@ -16,11 +16,12 @@ fn reader<'py>(py: Python<'py>, base: &str, events: &str, body: &str) -> Bound<'
 import io
 class Reader(io.{base}):
     def __init__(self):
-        self.events, self.sizes, self.kept = iter({events}), [], []
+        self.events, self.sizes, self.targets, self.kept = iter({events}), [], [], []
     def readable(self):
         return True
     def readinto(self, b):
         self.sizes.append(len(b))
+        self.targets.append(type(b).__name__)
         event = next(self.events, b"")
         if isinstance(event, BaseException):
             # A fresh instance: the listed one would keep this frame, and `b`, alive.
@@ -59,6 +60,21 @@ fn raw_and_buffered_readers_without_read_go_through_readinto() {
 }
 
 #[test]
+fn raw_readers_use_readinto_only_from_8_kib() {
+    Python::initialize();
+    Python::attach(|py| {
+        // `RawIOBase.read` hands `readinto` a bytearray; this crate hands it a memoryview.
+        let obj = reader(py, "RawIOBase", "[b'a', b'b', b'c']", "pass");
+        let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
+        for size in [8191, 8192, 1 << 20] {
+            file.read_bytes(size).unwrap();
+        }
+        let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
+        assert_eq!(targets, ["bytearray", "memoryview", "memoryview"]);
+    });
+}
+
+#[test]
 fn an_overridden_read_is_still_called() {
     Python::initialize();
     Python::attach(|py| {
@@ -92,7 +108,7 @@ fn read_bytes_exact_fills_the_remainder_and_retries_interruptions() {
     Python::attach(|py| {
         let obj = reader(
             py,
-            "RawIOBase",
+            "BufferedIOBase",
             "[b'ab', InterruptedError(), b'cde', b'f']",
             "pass",
         );
@@ -109,7 +125,7 @@ fn read_bytes_exact_fills_the_remainder_and_retries_interruptions() {
 fn std_reads_copy_out_of_readinto() {
     Python::initialize();
     Python::attach(|py| {
-        let obj = reader(py, "RawIOBase", "[b'abc', b'def', b'gh']", "pass");
+        let obj = reader(py, "BufferedIOBase", "[b'abc', b'def', b'gh']", "pass");
         let mut file = PyBinaryRead::py_new(obj).unwrap().into_bound(py);
         let mut buf = [0; 6];
         file.read_exact(&mut buf).unwrap();
@@ -126,7 +142,7 @@ fn readinto_results_are_validated() {
     Python::attach(|py| {
         let obj = reader(
             py,
-            "RawIOBase",
+            "BufferedIOBase",
             "[None, 5, -1, PermissionError('denied')]",
             "pass",
         );
@@ -153,7 +169,7 @@ fn a_retained_buffer_is_never_handed_out() {
             ("self.kept.append(b.obj)", true),
             ("self.kept.append(b[1:])", false),
         ] {
-            let obj = reader(py, "RawIOBase", "[b'abcd']", keep);
+            let obj = reader(py, "BufferedIOBase", "[b'abcd']", keep);
             let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
             let result = file.read_bytes(4);
             let kept = obj.getattr("kept").unwrap().get_item(0).unwrap();

@@ -36,15 +36,27 @@ fn inherited_read<'py>(
     .map(|read| read.bind(py))
 }
 
-/// Whether `obj` reads through the `read` of `io.RawIOBase` or `io.BufferedIOBase`, which
-/// delegates to (or, for `BufferedIOBase`, only works with) an overridden `readinto`.
-pub(crate) fn uses_readinto(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// The smallest request worth reading through `readinto` when `read` is `RawIOBase.read`. The
+/// exporter, `memoryview` and `release()` cost about 80 ns a call; `RawIOBase.read`'s extra
+/// allocation and copy cost as much near 4 KiB.
+const MIN_RAW_READINTO: usize = 8 * 1024;
+
+/// The smallest request to read through `readinto` rather than `read`; `usize::MAX` for never.
+///
+/// `io.RawIOBase.read` delegates to `readinto`, so `readinto` is used from
+/// [`MIN_RAW_READINTO`]. `io.BufferedIOBase.read` raises, so `readinto` is always used.
+pub(crate) fn readinto_threshold(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
     let py = obj.py();
     let Ok(read) = obj.get_type().getattr(intern!(py, "read")) else {
-        return Ok(false);
+        return Ok(usize::MAX);
     };
-    Ok(read.is(inherited_read(py, &RAW_READ, "RawIOBase")?)
-        || read.is(inherited_read(py, &BUFFERED_READ, "BufferedIOBase")?))
+    Ok(if read.is(inherited_read(py, &RAW_READ, "RawIOBase")?) {
+        MIN_RAW_READINTO
+    } else if read.is(inherited_read(py, &BUFFERED_READ, "BufferedIOBase")?) {
+        0
+    } else {
+        usize::MAX
+    })
 }
 
 /// Calls `readinto` on a new `bytes` of `size` bytes: once, or until it is full if `exact`

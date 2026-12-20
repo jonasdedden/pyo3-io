@@ -65,12 +65,16 @@ the edges: text streams, wrong arguments, objects without a file descriptor.
 | **Features** | | | |
 | `std::io::{Read, Write, Seek}` for binary | ✅ | ✅ | ✅ |
 | Text API counted in characters | ✅ `read_chars`, `write_str` | ❌ | ❌ |
+| Keep a chunk as Python's own `bytes`, no copy into Rust | ✅ `read_bytes`, `read_bytes_exact` | ❌ copy into a `&mut [u8]` | ❌ copy into a `&mut [u8]` |
+| Read a `RawIOBase` that only implements `readinto` | ✅ calls `readinto` from 8 KiB | via `RawIOBase.read`: an extra `bytearray` and copy | via `RawIOBase.read`: an extra `bytearray` and copy |
 | **Performance** (1 MiB, vs. pyo3-io) | | | |
 | `read_to_end` | ✅ | 1.4–2.2× slower | 1.4–2.2× slower |
 | Peak memory, 16 MiB `read_to_end` | ✅ +18 MiB | +33 MiB | +33 MiB |
 | Small (64 B) reads and writes | ✅ | 1.1× slower | 1.5–2.1× slower |
 | Text: read a whole stream | ✅ | 1.8–2.2× slower | 2.3–2.5× slower |
 | Text: write | ✅ | 1.5–2.0× slower | — |
+| Fetch one 16 MiB range (`BytesIO` slice, raw file, `readinto`-only reader) | ✅ `read_bytes`: +16 MiB | `read_exact`: 3.4–5.6× slower, +32 MiB | `read_exact`: 3.4–5.5× slower, +32 MiB |
+| `read_to_end` from a `readinto`-only `RawIOBase` | ✅ | 1.8× slower | 1.8× slower |
 | Constructing a wrapper | 🐌 0.16–0.18 µs (type and mode checks at creation) | ✅ 0.08 µs | ✅ 0.05–0.18 µs |
 
 The failure cases are pinned by tests that run the crates side by side
@@ -139,15 +143,6 @@ fn next_chunk(py: Python<'_>, source: &PyBinaryRead) -> std::io::Result<PyBacked
 
 For a positive request, empty bytes mean EOF. `None` means `WouldBlock`, not EOF. Each call
 makes exactly one Python call, so `Interrupted` is returned rather than retried.
-
-Many custom readers subclass `io.RawIOBase` and implement only `readinto`. The inherited
-`read(n)` zero-fills a `bytearray(n)`, calls `readinto` and copies the result into a new
-`bytes`. When an object's `read` is inherited from `io.RawIOBase` or `io.BufferedIOBase`, every
-binary read calls `readinto` on a new `bytes` instead, saving the second allocation and the copy.
-`read_bytes_exact` fills that `bytes` in place across short reads. A `readinto` that keeps a view
-of its buffer, which the `io` documentation forbids, fails with `InvalidData`, so a returned
-`bytes` can never change afterwards. (Under the limited API before Python 3.11, which lacks the
-buffer protocol, `read` is always used.)
 
 ### Text streams count characters
 

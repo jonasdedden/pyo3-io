@@ -72,7 +72,13 @@ fn read<R: Read>(mut file: R, chunk: usize, verify: bool) -> std::io::Result<(us
     Ok((count, result))
 }
 
-/// read_bytes and read_exact request one range of `chunk` bytes. Other implementations
+fn read_range<R: Read>(mut file: R, chunk: usize) -> std::io::Result<(usize, Vec<u8>)> {
+    let mut data = vec![0; chunk];
+    file.read_exact(&mut data)?;
+    Ok((std::hint::black_box(data.as_slice()).len(), data))
+}
+
+/// read_bytes and the *exact implementations request one range of `chunk` bytes. Other implementations
 /// read to EOF using read_to_end (chunk=0) or a reusable buffer (chunk>0).
 /// verify=true returns the content for untimed correctness checks only.
 #[pyfunction]
@@ -92,12 +98,9 @@ pub fn bench_read(
             let count = std::hint::black_box(data.as_bytes()).len();
             return Ok((count, verify.then(|| data.unbind())));
         }
-        "read_exact" => {
-            let mut file = obj.extract::<PyBinaryRead>()?.into_bound(obj.py());
-            let mut data = vec![0; chunk];
-            file.read_exact(&mut data)?;
-            (std::hint::black_box(data.as_slice()).len(), data)
-        }
+        "read_exact" => read_range(obj.extract::<PyBinaryRead>()?.into_bound(obj.py()), chunk)?,
+        "legacy-exact" => read_range(pyo3_file::PyFileLikeObject::py_new(obj.clone())?, chunk)?,
+        "filelike-exact" => read_range(pyo3_filelike::PyBinaryFile::from(obj.clone()), chunk)?,
         "typed-detached" => read(obj.extract::<PyBinaryRead>()?, chunk, verify)?,
         "typed-bound" => read(
             obj.extract::<PyBinaryRead>()?.into_bound(obj.py()),
