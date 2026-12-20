@@ -48,29 +48,30 @@ checksum(closed)                  # ValueError: I/O operation on closed file
 Both work well for the common case: a binary file opened with `"rb"`. The differences show up at
 the edges: text streams, wrong arguments, objects without a file descriptor.
 
-|  | **pyo3-io** | [`pyo3-file`](https://crates.io/crates/pyo3-file) 0.17 | [`pyo3-filelike`](https://crates.io/crates/pyo3-filelike) 0.5 |
+|  | **pyo3-io** | [`pyo3-file`](https://crates.io/crates/pyo3-file) 0.19 | [`pyo3-filelike`](https://crates.io/crates/pyo3-filelike) 0.5 |
 |---|:---:|:---:|:---:|
 | **Correctness** | | | |
-| Read an `io.StringIO` | ✅ | ❌ fails for most lengths | ✅ |
-| Write non-ASCII text | ✅ | 💥 panics | — no text writer |
+| Read an `io.StringIO` | ✅ | ✅ | ✅ |
+| Write non-ASCII text | ✅ | ✅ | — no text writer |
 | Text file passed where bytes are expected | ✅ `TypeError` up front | ⚠️ silently re-encoded to UTF-8 | 💥 panics, or fails on first read |
 | Seek in a text stream | ✅ `tell` / `seek_to` | ⚠️ as byte offsets | — |
 | **Stability** | | | |
 | `fileno()` on an object without one | ✅ `OSError` | 💥 panics | 💥 panics |
-| Bytes written to a text stream | ✅ `TypeError` up front | 💥 panics on non-UTF-8 | — |
+| Bytes written to a text stream | ✅ `TypeError` up front | ⚠️ `OSError` on the first non-UTF-8 write | — |
 | **Type safety** | | | |
 | Compiler rejects Rust code that treats text as bytes | ✅ | ❌ | ✅ |
 | Compiler rejects Rust code that writes to a read-only argument | ✅ | ❌ | ❌ |
-| Typed Python stubs | ✅ a precise `Protocol` per signature (opt-in) | `Any` | `Any` |
+| Typed Python stubs | ✅ a precise `Protocol` per signature (opt-in) | `SupportsRead` or `SupportsWrite` of `Any` (opt-in) | `Any` |
 | **Features** | | | |
 | `std::io::{Read, Write, Seek}` for binary | ✅ | ✅ | ✅ |
 | Text API counted in characters | ✅ `read_chars`, `write_str` | ❌ | ❌ |
 | **Performance** (1 MiB, vs. pyo3-io) | | | |
-| `read_to_end` | ✅ | 1.3–2.1× slower | 1.3–2.1× slower |
-| Peak memory, 16 MiB `read_to_end` | ✅ +18 MiB | +32 MiB | +32 MiB |
-| Small (64 B) reads and writes | ✅ | ✅ about the same | 1.5–2× slower |
-| Text: read a whole stream | ✅ | ❌ fails | 2.2–2.5× slower |
-| Constructing a wrapper | 🐌 0.36 µs (type and mode checks at creation) | ✅ 0.06 µs | ✅ 0.05–0.19 µs |
+| `read_to_end` | ✅ | 1.4–2.2× slower | 1.4–2.2× slower |
+| Peak memory, 16 MiB `read_to_end` | ✅ +18 MiB | +33 MiB | +33 MiB |
+| Small (64 B) reads and writes | ✅ | 1.1× slower | 1.5–2.1× slower |
+| Text: read a whole stream | ✅ | 1.8–2.2× slower | 2.3–2.5× slower |
+| Text: write | ✅ | 1.5–2.0× slower | — |
+| Constructing a wrapper | 🐌 0.16–0.18 µs (type and mode checks at creation) | ✅ 0.08 µs | ✅ 0.05–0.18 µs |
 
 The failure cases are pinned by tests that run the crates side by side
 ([`test_vs_pyo3_file.py`](pytests/python/test_vs_pyo3_file.py),

@@ -10,14 +10,6 @@ use std::io;
 #[derive(Debug)]
 pub struct PyTextPosition(Py<PyInt>);
 
-/// The number of code points Python stores for `text`, bypassing a `str` subclass's `len()`.
-fn char_len(text: &Bound<'_, PyString>) -> usize {
-    // SAFETY: `text` is a live, attached `str` (or subclass) instance, for which
-    // PyUnicode_GetLength cannot fail; it only reads the stored length.
-    let len = unsafe { pyo3::ffi::PyUnicode_GetLength(text.as_ptr()) };
-    usize::try_from(len).expect("a str has a non-negative length")
-}
-
 impl PyTextPosition {
     /// Clones the position while attached to Python.
     pub fn clone_ref(&self, py: Python<'_>) -> Self {
@@ -76,7 +68,8 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
             .map_err(|err| Error::wrong_payload::<TextPayload>(err.into()))?;
         // Borrows the UTF-8 form CPython caches on the string.
         let utf8 = text.to_cow().map_err(Error::wrong_payload::<TextPayload>)?;
-        let got = char_len(text);
+        // The stored length, which a `str` subclass's `len()` cannot change.
+        let got = text.code_point_len()?;
         if got > count {
             return Err(Error::OverlongTextRead { got, asked: count }.into());
         }
@@ -127,7 +120,7 @@ impl<const READ: bool, const SEEK: bool, const FILENO: bool>
         let py = obj.py();
         let text = PyString::new(py, text);
         // Python already knows the length; counting in Rust would be a second pass.
-        let available = char_len(&text);
+        let available = text.code_point_len()?;
         let written = crate::write::write_result(
             py,
             obj.call_method1(intern!(py, "write"), (text,)),

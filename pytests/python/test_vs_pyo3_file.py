@@ -6,9 +6,7 @@ instead. If `pyo3-file` ever fixes one of these, the test says so by failing.
 
 import io
 import os
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -58,31 +56,15 @@ class TestReEncodingCorruption:
 
 
 class TestStringIO:
-    """`pyo3-file` cannot read a StringIO at all."""
+    """Both read a StringIO of any length; pyo3-file 0.17 failed for most of them."""
 
     LENGTHS = range(100)
 
-    @staticmethod
-    def _failures(call: Callable[[Any], object]) -> list[int]:
-        broken: list[int] = []
-        for n in TestStringIO.LENGTHS:
-            try:
-                call(io.StringIO("x" * n))
-            except Exception:  # noqa: BLE001 - any failure counts as broken
-                broken.append(n)
-        return broken
-
-    def test_pyo3_file_fails_for_most_lengths(self) -> None:
-        """Its text branch asks for `buf.len() // 4` characters and refuses buffers under 4
-        bytes, so whether a read works depends on how the buffer happened to be sized."""
-        broken = self._failures(ext.legacy_read_all_text)
-        assert len(broken) > 50, f"expected pyo3-file to be broken for most lengths, got {broken}"
-        assert 5 in broken
+    def test_pyo3_file_works_for_every_length(self) -> None:
+        for n in self.LENGTHS:
+            assert ext.legacy_read_all_text(io.StringIO("é" * n)) == "é" * n
 
     def test_typed_works_for_every_length(self) -> None:
-        assert self._failures(ext.text_read_all) == []
-
-    def test_typed_works_for_every_length_of_multibyte_text(self) -> None:
         for n in self.LENGTHS:
             assert ext.text_read_all(io.StringIO("é" * n)) == "é" * n
 
@@ -98,12 +80,12 @@ class TestFilenoPanics:
 
 
 class TestNonUtf8Write:
-    """Writing bytes to a text object means decoding them, which can only fail."""
+    """Writing bytes to a text object means decoding them, which can fail."""
 
-    def test_pyo3_file_panics(self) -> None:
-        with pytest.raises(BaseException) as excinfo:
+    def test_pyo3_file_fails_on_write(self) -> None:
+        """Accepted at construction, refused only once the first write reaches it."""
+        with pytest.raises(OSError, match="not UTF-8"):
             ext.legacy_write(io.StringIO(), GZIP_BYTES)
-        assert "Panic" in type(excinfo.value).__name__
 
     def test_typed_refuses_at_extraction(self) -> None:
         with pytest.raises(TypeError, match="expected a binary file-like object"):

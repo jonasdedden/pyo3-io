@@ -22,7 +22,6 @@ def tmp_text(tmp_path: Path) -> Path:
 
 class TestReadAll:
     def test_stringio(self) -> None:
-        """pyo3-file cannot read a StringIO at all: `read_to_end` trips its 4-byte guard."""
         assert ext.text_read_all(io.StringIO(MIXED)) == MIXED
 
     def test_real_file(self, tmp_text: Path) -> None:
@@ -36,7 +35,6 @@ class TestReadAll:
         assert ext.text_read_all(io.StringIO("")) == ""
 
     def test_short_string(self) -> None:
-        """One character, well under the 4-byte buffer pyo3-file insists on."""
         assert ext.text_read_all(io.StringIO("a")) == "a"
 
     def test_large(self) -> None:

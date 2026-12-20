@@ -23,52 +23,52 @@ python pytests/bench.py --memory --size 8388608
 
 ## Measured results
 
-Median of three `python pytests/bench.py --repeats 9` runs, each figure itself the median of nine repeat means over ten calls: release build, otherwise idle Intel Core Ultra 7 258V, Linux 7.2, Python 3.14.7, measured 2026-09-23. Times are microseconds per complete operation, and every I/O row includes constructing one adapter. Factors are relative to the bound typed adapter, so above 1× is slower than it.
+Median of three `python pytests/bench.py --repeats 9` runs, each figure itself the median of nine repeat means over ten calls: release build, otherwise idle Intel Core Ultra 7 258V, Linux 7.3, Python 3.14.10, measured 2026-12-20. Times are microseconds per complete operation, and every I/O row includes constructing one adapter. Factors are relative to the bound typed adapter, so above 1× is slower than it.
 
-"fails": `pyo3-file` raises `OSError: buffer size must be at least 4 bytes` reading a whole text stream, and panics on non-ASCII text writes because it counts the characters Python reports as bytes. "n/a": `pyo3-filelike` has no text writer, and neither crate reads a count of characters.
+"n/a": `pyo3-filelike` has no text writer, and neither crate reads a count of characters.
 
 | Workload | typed, bound | typed, detached | `pyo3-file` | `pyo3-filelike` |
 |---|---:|---:|---:|---:|
 | **Binary, `io.BytesIO`, 1 MiB** | | | | |
-| construction only (read) | 0.357 | 0.355 | 0.060 (0.17×) | 0.186 (0.52×) |
-| `read_to_end` | 39.4 | 38.9 | 81.2 (2.06×) | 84.4 (2.14×) |
-| `read`, 64 B buffer | 372.5 | 418.6 | 408.5 (1.10×) | 757.6 (2.03×) |
-| `read`, 4,096 B buffer | 31.2 | 31.9 | 31.3 (1.00×) | 37.7 (1.21×) |
-| `read`, 65,536 B buffer | 34.5 | 35.7 | 33.7 (0.98×) | 34.6 (1.00×) |
-| `write_all` 1,048,576 B × 1 | 54.6 | 54.9 | 53.3 (0.98×) | 54.3 (0.99×) |
-| `write_all` 64 B × 16,384 | 446.9 | 490.6 | 466.2 (1.04×) | 804.3 (1.80×) |
-| `write_all` 4,096 B × 256 | 35.0 | 35.5 | 33.9 (0.97×) | 40.5 (1.16×) |
-| `write_all` 65,536 B × 16 | 32.9 | 34.5 | 32.1 (0.97×) | 33.0 (1.00×) |
-| `write_all` 64 B × 16,384, then `flush` | 448.5 | 494.3 | 467.5 (1.04×) | 808.9 (1.80×) |
+| construction only (read) | 0.164 | 0.163 | 0.084 (0.51×) | 0.184 (1.12×) |
+| `read_to_end` | 39.0 | 38.7 | 83.9 (2.15×) | 85.4 (2.19×) |
+| `read`, 64 B buffer | 352.6 | 405.0 | 407.0 (1.15×) | 751.1 (2.13×) |
+| `read`, 4,096 B buffer | 30.5 | 31.2 | 30.8 (1.01×) | 37.6 (1.23×) |
+| `read`, 65,536 B buffer | 34.0 | 34.4 | 33.8 (0.99×) | 34.9 (1.03×) |
+| `write_all` 1,048,576 B × 1 | 54.0 | 54.4 | 53.7 (0.99×) | 54.0 (1.00×) |
+| `write_all` 64 B × 16,384 | 434.7 | 477.5 | 465.8 (1.07×) | 806.7 (1.86×) |
+| `write_all` 4,096 B × 256 | 35.0 | 36.0 | 34.4 (0.98×) | 42.1 (1.20×) |
+| `write_all` 65,536 B × 16 | 32.3 | 32.4 | 32.1 (0.99×) | 32.7 (1.01×) |
+| `write_all` 64 B × 16,384, then `flush` | 436.6 | 484.1 | 471.8 (1.08×) | 817.5 (1.87×) |
 | **Binary, buffered temporary file, 1 MiB** | | | | |
-| construction only (read) | 0.383 | 0.382 | 0.060 (0.16×) | 0.052 (0.14×) |
-| `read_to_end` | 96.0 | 96.5 | 127.9 (1.33×) | 128.3 (1.34×) |
-| `read`, 64 B buffer | 439.5 | 491.1 | 482.5 (1.10×) | 832.3 (1.89×) |
-| `read`, 4,096 B buffer | 67.5 | 68.7 | 67.4 (1.00×) | 74.0 (1.10×) |
-| `read`, 65,536 B buffer | 70.3 | 71.3 | 69.4 (0.99×) | 71.6 (1.02×) |
-| `write_all` 1,048,576 B × 1 | 125.3 | 126.2 | 124.7 (1.00×) | 123.4 (0.98×) |
-| `write_all` 64 B × 16,384 | 800.3 | 865.3 | 841.4 (1.05×) | 1,191.3 (1.49×) |
-| `write_all` 4,096 B × 256 | 115.5 | 116.1 | 114.5 (0.99×) | 120.9 (1.05×) |
-| `write_all` 65,536 B × 16 | 112.6 | 113.0 | 112.2 (1.00×) | 113.7 (1.01×) |
-| `write_all` 64 B × 16,384, then `flush` | 809.0 | 877.5 | 851.9 (1.05×) | 1,204.5 (1.49×) |
+| construction only (read) | 0.179 | 0.178 | 0.077 (0.43×) | 0.054 (0.30×) |
+| `read_to_end` | 78.7 | 78.5 | 113.4 (1.44×) | 111.5 (1.42×) |
+| `read`, 64 B buffer | 408.2 | 462.3 | 465.7 (1.14×) | 820.9 (2.01×) |
+| `read`, 4,096 B buffer | 56.5 | 57.6 | 56.9 (1.01×) | 65.2 (1.15×) |
+| `read`, 65,536 B buffer | 61.5 | 61.9 | 60.6 (0.99×) | 62.6 (1.02×) |
+| `write_all` 1,048,576 B × 1 | 75.1 | 77.1 | 74.2 (0.99×) | 77.2 (1.03×) |
+| `write_all` 64 B × 16,384 | 771.8 | 856.8 | 847.2 (1.10×) | 1,183.2 (1.53×) |
+| `write_all` 4,096 B × 256 | 80.2 | 80.8 | 81.0 (1.01×) | 87.1 (1.09×) |
+| `write_all` 65,536 B × 16 | 77.5 | 78.8 | 78.6 (1.01×) | 79.5 (1.02×) |
+| `write_all` 64 B × 16,384, then `flush` | 813.4 | 893.8 | 878.9 (1.08×) | 1,233.1 (1.52×) |
 | **Text, ASCII, 1 Mi characters, `io.StringIO`** | | | | |
-| read whole stream | 161.8 | 166.2 | fails | 362.7 (2.24×) |
-| `read_chars(64)` until EOF | 644.1 | 696.0 | n/a | n/a |
-| `read_chars(4,096)` until EOF | 174.9 | 176.6 | n/a | n/a |
-| `read_chars(65,536)` until EOF | 210.7 | 211.1 | n/a | n/a |
-| write 1,048,576 chars × 1 | 77.4 | 77.0 | 99.2 (1.28×) | n/a |
-| write 64 chars × 16,384 | 554.6 | 626.2 | 629.5 (1.14×) | n/a |
-| write 4,096 chars × 256 | 64.3 | 65.3 | 75.3 (1.17×) | n/a |
-| write 65,536 chars × 16 | 71.0 | 71.1 | 89.3 (1.26×) | n/a |
+| read whole stream | 176.2 | 184.4 | 310.4 (1.76×) | 408.9 (2.32×) |
+| `read_chars(64)` until EOF | 705.0 | 771.2 | n/a | n/a |
+| `read_chars(4,096)` until EOF | 204.0 | 200.8 | n/a | n/a |
+| `read_chars(65,536)` until EOF | 248.2 | 247.9 | n/a | n/a |
+| write 1,048,576 chars × 1 | 90.4 | 89.5 | 146.3 (1.62×) | n/a |
+| write 64 chars × 16,384 | 648.4 | 751.8 | 1,087.0 (1.68×) | n/a |
+| write 4,096 chars × 256 | 101.8 | 103.8 | 148.1 (1.46×) | n/a |
+| write 65,536 chars × 16 | 80.7 | 81.8 | 133.1 (1.65×) | n/a |
 | **Text, Unicode, 1 Mi characters, `io.StringIO`** | | | | |
-| read whole stream | 666.5 | 670.1 | fails | 1,660.3 (2.49×) |
-| `read_chars(64)` until EOF | 1,584.9 | 1,686.8 | n/a | n/a |
-| `read_chars(4,096)` until EOF | 711.8 | 716.9 | n/a | n/a |
-| `read_chars(65,536)` until EOF | 729.8 | 730.2 | n/a | n/a |
-| write 1,048,576 chars × 1 | 745.8 | 744.9 | fails | n/a |
-| write 64 chars × 16,384 | 2,057.7 | 2,123.6 | fails | n/a |
-| write 4,096 chars × 256 | 849.8 | 852.6 | fails | n/a |
-| write 65,536 chars × 16 | 806.9 | 812.0 | fails | n/a |
+| read whole stream | 791.5 | 800.0 | 1,746.6 (2.21×) | 1,981.3 (2.50×) |
+| `read_chars(64)` until EOF | 1,998.6 | 2,050.3 | n/a | n/a |
+| `read_chars(4,096)` until EOF | 851.6 | 853.2 | n/a | n/a |
+| `read_chars(65,536)` until EOF | 854.7 | 865.6 | n/a | n/a |
+| write 1,048,576 chars × 1 | 947.6 | 940.0 | 1,900.6 (2.01×) | n/a |
+| write 64 chars × 16,384 | 2,513.8 | 2,561.3 | 3,886.5 (1.55×) | n/a |
+| write 4,096 chars × 256 | 1,070.2 | 1,074.8 | 2,054.4 (1.92×) | n/a |
+| write 65,536 chars × 16 | 978.2 | 979.9 | 1,934.0 (1.98×) | n/a |
 
 Bulk `read_to_end` is faster because it appends each returned `bytes` rather than zero-filling growing buffers. With 4 KiB or larger chunks, Python allocating and copying the payload dominates, so all adapters are within noise.
 
@@ -76,5 +76,5 @@ Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytes
 
 | Source | typed, bound | typed, detached | `pyo3-file` | `pyo3-filelike` |
 |---|---:|---:|---:|---:|
-| `io.BytesIO` | +18.0 MiB | +16.6 MiB | +32.5 MiB | +32.4 MiB |
-| buffered temporary file | +18.2 MiB | +16.8 MiB | +32.4 MiB | +32.7 MiB |
+| `io.BytesIO` | +17.9 MiB | +18.4 MiB | +32.6 MiB | +32.5 MiB |
+| buffered temporary file | +18.3 MiB | +17.9 MiB | +32.7 MiB | +32.7 MiB |

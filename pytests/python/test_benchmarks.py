@@ -74,11 +74,8 @@ class BenchmarkTests(unittest.TestCase):
                     )
 
     def test_text_write_repetition(self) -> None:
-        # pyo3-file counts the characters Python reports as bytes, so it is ASCII-only here.
-        for implementation, text in (
-            *((name, "é🙂") for name in IMPLEMENTATIONS[:2]),
-            ("legacy", "ab"),
-        ):
+        text = "é🙂"
+        for implementation in IMPLEMENTATIONS[:3]:
             for flush in (False, True):
                 with self.subTest(implementation=implementation, flush=flush):
                     stream = io.StringIO()
