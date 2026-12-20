@@ -73,7 +73,7 @@ the edges: text streams, wrong arguments, objects without a file descriptor.
 | Small (64 B) reads and writes | ✅ | 1.1× slower | 1.5–2.1× slower |
 | Text: read a whole stream | ✅ | 1.8–2.2× slower | 2.3–2.5× slower |
 | Text: write | ✅ | 1.5–2.0× slower | — |
-| Fetch one 16 MiB range, e.g. a Parquet column chunk (`BytesIO` slice, raw file, `readinto`-only reader) | ✅ `read_bytes`: +16 MiB | `read_exact`: 3.4–5.6× slower, +32 MiB | `read_exact`: 3.4–5.5× slower, +32 MiB |
+| Fetch one 16 MiB range (`BytesIO` slice, raw file, `readinto`-only reader) | ✅ `read_bytes`: +16 MiB | `read_exact`: 3.4–5.6× slower, +32 MiB | `read_exact`: 3.4–5.5× slower, +32 MiB |
 | `read_to_end` from a `readinto`-only `RawIOBase` | ✅ | 1.8× slower | 1.8× slower |
 | Constructing a wrapper | 🐌 0.16–0.18 µs (type and mode checks at creation) | ✅ 0.08 µs | ✅ 0.05–0.18 µs |
 
@@ -82,14 +82,6 @@ The failure cases are pinned by tests that run the crates side by side
 [`test_vs_pyo3_filelike.py`](pytests/python/test_vs_pyo3_filelike.py)) and fail if either crate
 changes its behaviour. Performance numbers come from `pytests/bench.py`; the full results are in
 [pytests/README.md](pytests/README.md#measured-results).
-
-For example, a Parquet reader fetches each column chunk as one large range. With
-`read_bytes_exact`, it keeps the `bytes` Python returned: one allocation and no copy into Rust.
-The other crates allocate a Rust buffer as well and copy into it, which takes 3.4–5.6× the CPU time
-and twice the peak memory. A whole `BytesIO` comes back as its own backing object, in 1.4 µs instead
-of 0.9 ms. Many custom readers subclass `io.RawIOBase` and implement only `readinto`, as the `io`
-documentation recommends. For those, the inherited `read` adds a `bytearray` and another copy, and
-pyo3-io avoids that too.
 
 ## Usage
 
@@ -151,16 +143,6 @@ fn next_chunk(py: Python<'_>, source: &PyBinaryRead) -> std::io::Result<PyBacked
 
 For a positive request, empty bytes mean EOF. `None` means `WouldBlock`, not EOF. Each call
 makes exactly one Python call, so `Interrupted` is returned rather than retried.
-
-Many custom readers subclass `io.RawIOBase` and implement only `readinto`. The inherited
-`read(n)` zero-fills a `bytearray(n)`, calls `readinto` and copies the result into a new
-`bytes`. When an object's `read` is inherited from `io.RawIOBase` or `io.BufferedIOBase`, every
-binary read of at least 8 KiB calls `readinto` on a new `bytes` instead, saving the second
-allocation and the copy. Below that, the per-call overhead of `readinto` outweighs the copy.
-`read_bytes_exact` fills that `bytes` in place across short reads. A `readinto` that keeps a view
-of its buffer, which the `io` documentation forbids, fails with `InvalidData`, so a returned
-`bytes` can never change afterwards. (Under the limited API before Python 3.11, which lacks the
-buffer protocol, `read` is always used.)
 
 ### Text streams count characters
 
