@@ -19,8 +19,8 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// [`io::ErrorKind::InvalidData`]. Python exceptions propagate as I/O errors, and an
     /// `InterruptedError` is returned as [`io::ErrorKind::Interrupted`] rather than retried.
     ///
-    /// There is no exact-length variant: to fill a range, call again until it is complete
-    /// or EOF. A detached reader can use this method through [`bind`](crate::PyIO::bind).
+    /// To get exactly `size` bytes, use [`read_bytes_exact`](Self::read_bytes_exact). A
+    /// detached reader can use these methods through [`bind`](crate::PyIO::bind).
     pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
@@ -31,6 +31,38 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
             }
             Err(err) => snapshot(err.into_inner(), size),
         }
+    }
+
+    /// Returns exactly `size` bytes, calling [`read_bytes`](Self::read_bytes) until they have
+    /// arrived and retrying [`io::ErrorKind::Interrupted`], as [`Read::read_exact`] does.
+    ///
+    /// If the first call returns the full range, its result is returned without copying.
+    /// Otherwise the pieces are joined into one new `bytes`. EOF before `size` bytes fails
+    /// with [`io::ErrorKind::UnexpectedEof`]; what was read before an error is lost.
+    pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
+        let mut chunks = Vec::new();
+        let mut got = 0;
+        while got < size {
+            let chunk = match self.read_bytes(size - got) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            match chunk.as_bytes().len() {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                len if len == size => return Ok(chunk),
+                len => got += len,
+            }
+            chunks.push(chunk);
+        }
+        Ok(PyBytes::new_with(self.as_py_object().py(), size, |out| {
+            let mut rest = out;
+            for chunk in &chunks {
+                let (head, tail) = rest.split_at_mut(chunk.as_bytes().len());
+                head.copy_from_slice(chunk.as_bytes());
+                rest = tail;
+            }
+            Ok(())
+        })?)
     }
 
     fn read_with(&self, size: usize, consume: impl FnOnce(&[u8])) -> io::Result<usize> {

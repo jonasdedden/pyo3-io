@@ -27,6 +27,8 @@ macro_rules! operation_doc {
             operation_doc!(Binary, $family, PyIO, read),
             "- **Keep a Python `bytes` chunk:** ",
             method_link!($family, read_bytes),
+            ", ",
+            method_link!($family, read_bytes_exact),
             ".\n"
         )
     };

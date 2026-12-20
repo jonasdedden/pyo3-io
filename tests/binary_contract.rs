@@ -95,6 +95,41 @@ fn read_bytes_propagates_errors_without_retrying() {
 }
 
 #[test]
+fn read_bytes_exact_joins_short_reads_and_retries_interruptions() {
+    let file = reader("[b'ab', InterruptedError(), bytearray(b'cd'), b'e', b'fg']");
+    Python::attach(|py| {
+        let file = file.into_bound(py);
+        assert_eq!(file.read_bytes_exact(5).unwrap().as_bytes(), b"abcde");
+        // A zero-size request makes no call; the reader rejects size 0.
+        assert!(file.read_bytes_exact(0).unwrap().as_bytes().is_empty());
+        assert_eq!(
+            file.read_bytes_exact(3).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    });
+    let file = reader("[b'a', PermissionError('denied')]");
+    Python::attach(|py| {
+        let err = file.into_bound(py).read_bytes_exact(2).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    });
+}
+
+#[test]
+fn read_bytes_exact_asks_for_the_remainder_and_keeps_a_full_first_read() {
+    Python::initialize();
+    Python::attach(|py| {
+        let (file, reader) = recording_reader(py, 6);
+        let file = file.into_bound(py);
+        let whole = file.read_bytes_exact(4).unwrap();
+        assert_eq!(whole.as_bytes(), &[0, 1, 2, 3]);
+        assert_eq!(asked(&reader), [4]);
+        let err = file.read_bytes_exact(4).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(asked(&reader), [4, 4, 2]);
+    });
+}
+
+#[test]
 fn buffers_are_raw_bytes_not_integer_sequences() {
     Python::initialize();
     for expression in [

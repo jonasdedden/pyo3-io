@@ -124,7 +124,8 @@ fn copy(mut from: PyBinaryRead, mut to: PyBinaryWrite) -> PyResult<u64> {
 
 On a bound binary reader, `read_bytes(size)` calls Python's `read(size)` once. It returns the
 original `bytes` object or takes an immutable snapshot of another buffer, such as a `bytearray`
-or strided `memoryview`. A short read is valid; use `read_exact` if you need a full buffer.
+or strided `memoryview`. A short read is valid. `read_bytes_exact(size)` keeps reading until
+it has exactly `size` bytes; it is still zero-copy when the first call returns them all.
 
 ```rust,no_run
 use pyo3::{prelude::*, pybacked::PyBackedBytes};
