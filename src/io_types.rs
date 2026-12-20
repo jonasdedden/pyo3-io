@@ -1,41 +1,41 @@
 //! The table of aliases that the alias and protocol macros expand.
 //!
-//! Each row is `owned alias, bound alias, protocol stem: payload [capabilities]`. The names are
+//! Each row is `owned alias, bound alias, protocol: payload [capabilities]`. The names are
 //! spelled out because `macro_rules!` cannot build identifiers.
 
 macro_rules! io_types {
     ($define:ident) => {
         $define! {
-            PyBinaryFileno, BoundPyBinaryFileno, BinaryFileno: Binary [fileno];
-            PyBinarySeek, BoundPyBinarySeek, BinarySeek: Binary [seek];
-            PyBinarySeekFileno, BoundPyBinarySeekFileno, BinarySeekFileno: Binary [seek, fileno];
-            PyBinaryWrite, BoundPyBinaryWrite, BinaryWrite: Binary [write];
-            PyBinaryWriteFileno, BoundPyBinaryWriteFileno, BinaryWriteFileno: Binary [write, fileno];
-            PyBinaryWriteSeek, BoundPyBinaryWriteSeek, BinaryWriteSeek: Binary [write, seek];
-            PyBinaryWriteSeekFileno, BoundPyBinaryWriteSeekFileno, BinaryWriteSeekFileno: Binary [write, seek, fileno];
-            PyBinaryRead, BoundPyBinaryRead, BinaryRead: Binary [read];
-            PyBinaryReadFileno, BoundPyBinaryReadFileno, BinaryReadFileno: Binary [read, fileno];
-            PyBinaryReadSeek, BoundPyBinaryReadSeek, BinaryReadSeek: Binary [read, seek];
-            PyBinaryReadSeekFileno, BoundPyBinaryReadSeekFileno, BinaryReadSeekFileno: Binary [read, seek, fileno];
-            PyBinaryReadWrite, BoundPyBinaryReadWrite, BinaryReadWrite: Binary [read, write];
-            PyBinaryReadWriteFileno, BoundPyBinaryReadWriteFileno, BinaryReadWriteFileno: Binary [read, write, fileno];
-            PyBinaryReadWriteSeek, BoundPyBinaryReadWriteSeek, BinaryReadWriteSeek: Binary [read, write, seek];
-            PyBinaryReadWriteSeekFileno, BoundPyBinaryReadWriteSeekFileno, BinaryReadWriteSeekFileno: Binary [read, write, seek, fileno];
-            PyTextFileno, BoundPyTextFileno, TextFileno: Text [fileno];
-            PyTextSeek, BoundPyTextSeek, TextSeek: Text [seek];
-            PyTextSeekFileno, BoundPyTextSeekFileno, TextSeekFileno: Text [seek, fileno];
-            PyTextWrite, BoundPyTextWrite, TextWrite: Text [write];
-            PyTextWriteFileno, BoundPyTextWriteFileno, TextWriteFileno: Text [write, fileno];
-            PyTextWriteSeek, BoundPyTextWriteSeek, TextWriteSeek: Text [write, seek];
-            PyTextWriteSeekFileno, BoundPyTextWriteSeekFileno, TextWriteSeekFileno: Text [write, seek, fileno];
-            PyTextRead, BoundPyTextRead, TextRead: Text [read];
-            PyTextReadFileno, BoundPyTextReadFileno, TextReadFileno: Text [read, fileno];
-            PyTextReadSeek, BoundPyTextReadSeek, TextReadSeek: Text [read, seek];
-            PyTextReadSeekFileno, BoundPyTextReadSeekFileno, TextReadSeekFileno: Text [read, seek, fileno];
-            PyTextReadWrite, BoundPyTextReadWrite, TextReadWrite: Text [read, write];
-            PyTextReadWriteFileno, BoundPyTextReadWriteFileno, TextReadWriteFileno: Text [read, write, fileno];
-            PyTextReadWriteSeek, BoundPyTextReadWriteSeek, TextReadWriteSeek: Text [read, write, seek];
-            PyTextReadWriteSeekFileno, BoundPyTextReadWriteSeekFileno, TextReadWriteSeekFileno: Text [read, write, seek, fileno];
+            PyBinaryFileno, BoundPyBinaryFileno, SupportsBinaryFileno: Binary [fileno];
+            PyBinarySeek, BoundPyBinarySeek, SupportsBinarySeek: Binary [seek];
+            PyBinarySeekFileno, BoundPyBinarySeekFileno, SupportsBinarySeekFileno: Binary [seek, fileno];
+            PyBinaryWrite, BoundPyBinaryWrite, SupportsBinaryWrite: Binary [write];
+            PyBinaryWriteFileno, BoundPyBinaryWriteFileno, SupportsBinaryWriteFileno: Binary [write, fileno];
+            PyBinaryWriteSeek, BoundPyBinaryWriteSeek, SupportsBinaryWriteSeek: Binary [write, seek];
+            PyBinaryWriteSeekFileno, BoundPyBinaryWriteSeekFileno, SupportsBinaryWriteSeekFileno: Binary [write, seek, fileno];
+            PyBinaryRead, BoundPyBinaryRead, SupportsBinaryRead: Binary [read];
+            PyBinaryReadFileno, BoundPyBinaryReadFileno, SupportsBinaryReadFileno: Binary [read, fileno];
+            PyBinaryReadSeek, BoundPyBinaryReadSeek, SupportsBinaryReadSeek: Binary [read, seek];
+            PyBinaryReadSeekFileno, BoundPyBinaryReadSeekFileno, SupportsBinaryReadSeekFileno: Binary [read, seek, fileno];
+            PyBinaryReadWrite, BoundPyBinaryReadWrite, SupportsBinaryReadWrite: Binary [read, write];
+            PyBinaryReadWriteFileno, BoundPyBinaryReadWriteFileno, SupportsBinaryReadWriteFileno: Binary [read, write, fileno];
+            PyBinaryReadWriteSeek, BoundPyBinaryReadWriteSeek, SupportsBinaryReadWriteSeek: Binary [read, write, seek];
+            PyBinaryReadWriteSeekFileno, BoundPyBinaryReadWriteSeekFileno, SupportsBinaryReadWriteSeekFileno: Binary [read, write, seek, fileno];
+            PyTextFileno, BoundPyTextFileno, SupportsTextFileno: Text [fileno];
+            PyTextSeek, BoundPyTextSeek, SupportsTextSeek: Text [seek];
+            PyTextSeekFileno, BoundPyTextSeekFileno, SupportsTextSeekFileno: Text [seek, fileno];
+            PyTextWrite, BoundPyTextWrite, SupportsTextWrite: Text [write];
+            PyTextWriteFileno, BoundPyTextWriteFileno, SupportsTextWriteFileno: Text [write, fileno];
+            PyTextWriteSeek, BoundPyTextWriteSeek, SupportsTextWriteSeek: Text [write, seek];
+            PyTextWriteSeekFileno, BoundPyTextWriteSeekFileno, SupportsTextWriteSeekFileno: Text [write, seek, fileno];
+            PyTextRead, BoundPyTextRead, SupportsTextRead: Text [read];
+            PyTextReadFileno, BoundPyTextReadFileno, SupportsTextReadFileno: Text [read, fileno];
+            PyTextReadSeek, BoundPyTextReadSeek, SupportsTextReadSeek: Text [read, seek];
+            PyTextReadSeekFileno, BoundPyTextReadSeekFileno, SupportsTextReadSeekFileno: Text [read, seek, fileno];
+            PyTextReadWrite, BoundPyTextReadWrite, SupportsTextReadWrite: Text [read, write];
+            PyTextReadWriteFileno, BoundPyTextReadWriteFileno, SupportsTextReadWriteFileno: Text [read, write, fileno];
+            PyTextReadWriteSeek, BoundPyTextReadWriteSeek, SupportsTextReadWriteSeek: Text [read, write, seek];
+            PyTextReadWriteSeekFileno, BoundPyTextReadWriteSeekFileno, SupportsTextReadWriteSeekFileno: Text [read, write, seek, fileno];
         }
     };
 }

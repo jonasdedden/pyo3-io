@@ -36,7 +36,7 @@ exclude = ["^typecheck/check_bad\\.py$", "^typecheck/pyo3_io_tests-stubs/", "^ta
 
 [tool.basedpyright]
 include = ["."]
-exclude = ["typecheck/check_bad.py", "target", "**/__pycache__", ".venv"]
+exclude = ["typecheck/check_bad.py", "typecheck/pyo3_io_tests-stubs", "target", "**/__pycache__", ".venv"]
 stubPath = "stubs"
 extraPaths = ["python"]
 pythonVersion = "3.11"

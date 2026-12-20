@@ -219,14 +219,17 @@ With the `experimental-inspect` feature, every argument is described by a precis
 PyO3's generated stubs, so type checkers catch a text file passed where bytes are expected:
 
 ```python
-def checksum(source: SupportsBinaryRead) -> int: ...
+def checksum(source: _SupportsBinaryRead) -> int: ...
 
-class SupportsBinaryRead(Protocol):
-    def read(self, size: int, /) -> ReadableBuffer | None: ...
+@type_check_only
+class _SupportsBinaryRead(Protocol):
+    def read(self, size: int, /) -> Buffer | None: ...
 ```
 
-Enabling the feature is not enough on its own yet: writing these protocols into a `.pyi` needs a
-custom build of PyO3's `pyo3-introspection` stub generator with `attach_to_root` support.
+The protocols are declared with PyO3's `pyprotocol!`, so the stock `pyo3-introspection` stub
+generator writes them. They only exist in the stubs: they are private, `@type_check_only` and not
+in `__all__`. `pyprotocol!` is not in a PyO3 release yet, so this crate builds against PyO3's
+`main` branch for now.
 
 ## Development
 

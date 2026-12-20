@@ -12,14 +12,14 @@ The Python tools and their settings are pinned in `pyproject.toml` and `uv.lock`
 
 ```sh
 PYO3_INTROSPECTION=/path/to/pyo3-introspection ./pytests/run-tests.sh --stubs
-# Alternatively supply PYO3_CHECKOUT=/path/to/custom/pyo3 for the generator.
+# Alternatively supply PYO3_CHECKOUT=/path/to/pyo3 to build the generator.
 ./pytests/run-tests.sh --bench
 python pytests/bench.py --quick
 python pytests/bench.py --profile release
 python pytests/bench.py --memory --size 8388608
 ```
 
-`--stubs` needs a PyO3 stub generator with `attach_to_root` support, and `pyright`. `bench.py` reports the median and spread of each workload; `--filter TEXT` runs only those whose label contains `TEXT`. `--memory` reports the peak process RSS of each binary bulk read, one fresh subprocess per case (Linux and macOS only).
+`--stubs` needs PyO3's stub generator at the revision `Cargo.toml` pins, Python 3.11 through `uv python find 3.11` to build the stubs for the oldest supported version, and `pyright`. `bench.py` reports the median and spread of each workload; `--filter TEXT` runs only those whose label contains `TEXT`. `--memory` reports the peak process RSS of each binary bulk read, one fresh subprocess per case (Linux and macOS only).
 
 ## Measured results
 
