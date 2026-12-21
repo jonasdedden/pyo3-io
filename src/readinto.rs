@@ -8,7 +8,7 @@
 //! cannot change after the caller gets it. Rust memory is never exposed to Python: a view the
 //! callee kept would outlive it.
 
-use crate::Error;
+use crate::{binary::check_size, Error};
 use pyo3::exceptions::PyBufferError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -16,25 +16,7 @@ use pyo3::types::{PyBytes, PyMemoryView, PySlice};
 use pyo3::{ffi, intern};
 use std::io;
 use std::os::raw::c_int;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
-static RAW_READ: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-static BUFFERED_READ: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-
-fn inherited_read<'py>(
-    py: Python<'py>,
-    cell: &'static PyOnceLock<Py<PyAny>>,
-    class: &str,
-) -> PyResult<&'py Bound<'py, PyAny>> {
-    cell.get_or_try_init(py, || {
-        Ok(py
-            .import("io")?
-            .getattr(class)?
-            .getattr(intern!(py, "read"))?
-            .unbind())
-    })
-    .map(|read| read.bind(py))
-}
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// The smallest request worth reading through `readinto` when `read` is `RawIOBase.read`. The
 /// exporter, `memoryview` and `release()` cost about 80 ns a call; `RawIOBase.read`'s extra
@@ -46,14 +28,28 @@ const MIN_RAW_READINTO: usize = 8 * 1024;
 /// `io.RawIOBase.read` delegates to `readinto`, so `readinto` is used from
 /// [`MIN_RAW_READINTO`]. `io.BufferedIOBase.read` raises, so `readinto` is always used.
 pub(crate) fn readinto_threshold(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
+    static INHERITED_READS: PyOnceLock<[Py<PyAny>; 2]> = PyOnceLock::new();
     let py = obj.py();
-    let Ok(read) = obj.get_type().getattr(intern!(py, "read")) else {
+    let name = intern!(py, "read");
+    let [raw, buffered] = INHERITED_READS.get_or_try_init(py, || {
+        let io = py.import("io")?;
+        let read = |class| PyResult::Ok(io.getattr(class)?.getattr(name)?.unbind());
+        PyResult::Ok([read("RawIOBase")?, read("BufferedIOBase")?])
+    })?;
+    let Ok(read) = obj.get_type().getattr(name) else {
         return Ok(usize::MAX);
     };
-    Ok(if read.is(inherited_read(py, &RAW_READ, "RawIOBase")?) {
+    let threshold = if read.is(raw) {
         MIN_RAW_READINTO
-    } else if read.is(inherited_read(py, &BUFFERED_READ, "BufferedIOBase")?) {
+    } else if read.is(buffered) {
         0
+    } else {
+        return Ok(usize::MAX);
+    };
+    // A `read` set on the instance wins over the inherited one.
+    let inherited = read.call_method1(intern!(py, "__get__"), (obj,))?;
+    Ok(if obj.getattr(name)?.eq(inherited)? {
+        threshold
     } else {
         usize::MAX
     })
@@ -74,10 +70,8 @@ pub(crate) fn read_into_new<'py>(
     let target = Bound::new(
         py,
         ReadIntoTarget {
-            state: Mutex::new(State {
-                bytes: Some(bytes.clone().unbind()),
-                exports: 0,
-            }),
+            bytes: bytes.clone().unbind(),
+            exports: AtomicUsize::new(0),
         },
     )?;
     let view = PyMemoryView::from(target.as_any())?;
@@ -86,7 +80,9 @@ pub(crate) fn read_into_new<'py>(
     let _ = view.call_method0(intern!(py, "release"));
     drop(view);
     let filled = filled?;
-    if target.get().take().is_none() {
+    // From here on the exporter refuses new views.
+    let exports = &target.get().exports;
+    if exports.compare_exchange(0, CLOSED, SeqCst, SeqCst).is_err() {
         return Err(Error::RetainedBuffer.into());
     }
     Ok((bytes, filled))
@@ -106,24 +102,16 @@ fn fill(
         } else {
             view.get_item(PySlice::new(py, filled as isize, size as isize, 1))?
         };
-        let got = match obj.call_method1(intern!(py, "readinto"), (rest,)) {
-            Ok(got) if got.is_none() => return Err(Error::would_block_read().into()),
-            Ok(got) => got.extract::<usize>()?,
-            Err(err) => {
-                let err = io::Error::from(err);
-                if exact && err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err);
-            }
+        let result = obj.call_method1(intern!(py, "readinto"), (rest,));
+        let got = match result.map_err(io::Error::from) {
+            Err(err) if exact && err.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
         };
-        if got > size - filled {
-            return Err(Error::OverlongRead {
-                got,
-                asked: size - filled,
-            }
-            .into());
+        if got.is_none() {
+            return Err(Error::would_block_read().into());
         }
+        let got = got.extract::<usize>()?;
+        check_size(got, size - filled)?;
         filled += got;
         if !exact || filled == size {
             return Ok(filled);
@@ -134,33 +122,15 @@ fn fill(
     }
 }
 
-struct State {
-    /// `None` once taken back; no new views are handed out after that.
-    bytes: Option<Py<PyBytes>>,
-    /// Views handed out and not yet released.
-    exports: usize,
-}
+/// The value of [`ReadIntoTarget::exports`] once the `bytes` has been handed out.
+const CLOSED: usize = usize::MAX;
 
 /// Exports a writable buffer over a `bytes` that nothing else has seen yet.
 #[pyclass(frozen, module = "pyo3_io", name = "_ReadIntoTarget")]
 struct ReadIntoTarget {
-    state: Mutex<State>,
-}
-
-impl ReadIntoTarget {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The `bytes`, if no view of it remains; it is no longer exported afterwards either way.
-    fn take(&self) -> Option<Py<PyBytes>> {
-        let mut state = self.lock();
-        if state.exports == 0 {
-            state.bytes.take()
-        } else {
-            None
-        }
-    }
+    bytes: Py<PyBytes>,
+    /// Views handed out and not yet released, or [`CLOSED`].
+    exports: AtomicUsize,
 }
 
 #[pymethods]
@@ -170,21 +140,22 @@ impl ReadIntoTarget {
         view: *mut ffi::Py_buffer,
         flags: c_int,
     ) -> PyResult<()> {
-        let mut state = slf.get().lock();
-        let Some(bytes) = &state.bytes else {
+        let Self { bytes, exports } = slf.get();
+        // Overflows, and so fails, only for `CLOSED`.
+        let exported = exports.fetch_update(SeqCst, SeqCst, |count| count.checked_add(1));
+        if exported.is_err() {
             // SAFETY: `view` is the buffer CPython asked us to fill; on failure `obj` must be NULL.
             unsafe { (*view).obj = std::ptr::null_mut() };
             return Err(PyBufferError::new_err(
                 "the readinto() buffer was already returned",
             ));
-        };
-        let bytes = bytes.bind(slf.py());
-        let len = bytes.as_bytes().len();
+        }
+        let len = bytes.as_bytes(slf.py()).len();
         // SAFETY: the `bytes` was created by `read_into_new` and only reaches Python through this
-        // exporter, so writing to it is unobservable until `take` hands it back, which happens
-        // only after every view has been released. `State::bytes` keeps it alive while exported,
-        // and `PyBuffer_FillInfo` stores a new reference to `slf` in `view.obj` (or NULL on
-        // failure).
+        // exporter, so writing to it is unobservable until `read_into_new` hands it out, which
+        // happens only after every view has been released and `exports` is `CLOSED`. `bytes` keeps
+        // it alive while exported, and `PyBuffer_FillInfo` stores a new reference to `slf` in
+        // `view.obj` (or NULL on failure).
         let filled = unsafe {
             let data = ffi::PyBytes_AsString(bytes.as_ptr());
             ffi::PyBuffer_FillInfo(
@@ -197,13 +168,13 @@ impl ReadIntoTarget {
             )
         };
         if filled == -1 {
+            exports.fetch_sub(1, SeqCst);
             return Err(PyErr::fetch(slf.py()));
         }
-        state.exports += 1;
         Ok(())
     }
 
     unsafe fn __releasebuffer__(&self, _view: *mut ffi::Py_buffer) {
-        self.lock().exports -= 1;
+        self.exports.fetch_sub(1, SeqCst);
     }
 }

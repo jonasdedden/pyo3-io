@@ -97,6 +97,8 @@ jobs:
       # Only the library: dev-dependencies such as trybuild need a newer compiler.
       - run: cargo build --locked --lib
       - run: cargo build --locked --lib --all-features
+      # The limited API has no buffer protocol before 3.11, so this builds the fallback in lib.rs.
+      - run: cargo build --locked --lib --features pyo3/abi3-py39
 
   ruff:
     runs-on: ubuntu-latest

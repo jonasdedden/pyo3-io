@@ -45,7 +45,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// with [`io::ErrorKind::UnexpectedEof`]; what was read before an error is lost.
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
-        if size > 0 && self.reads_into(size) {
+        if size > 0 && size >= self.min_readinto {
             return Ok(readinto::read_into_new(obj, size, true)?.0);
         }
         let mut chunks = Vec::new();
@@ -62,76 +62,47 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
             }
             chunks.push(chunk);
         }
-        Ok(PyBytes::new_with(obj.py(), size, |out| {
-            let mut rest = out;
-            for chunk in &chunks {
-                let (head, tail) = rest.split_at_mut(chunk.as_bytes().len());
-                head.copy_from_slice(chunk.as_bytes());
-                rest = tail;
-            }
-            Ok(())
-        })?)
-    }
-
-    /// Whether to read `size` bytes through `readinto` rather than `read`.
-    #[inline]
-    fn reads_into(&self, size: usize) -> bool {
-        size >= self.min_readinto
+        let py = obj.py();
+        let joined = PyBytes::new(py, b"").call_method1(intern!(py, "join"), (chunks,))?;
+        Ok(joined.cast_into().map_err(PyErr::from)?)
     }
 
     /// One read of at most `size` bytes: a `bytes` whose first `len` bytes are the data.
     #[inline]
     fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
         let obj = self.as_py_object();
-        if self.reads_into(size) {
+        if size >= self.min_readinto {
             return readinto::read_into_new(obj, size, false);
         }
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
         let bytes = match result.cast_into::<PyBytes>() {
-            Ok(bytes) => {
-                check_size(bytes.as_bytes().len(), size)?;
-                bytes
-            }
-            Err(err) => snapshot(err.into_inner(), size)?,
+            Ok(bytes) => bytes,
+            Err(err) => snapshot(&err.into_inner(), size)?,
         };
         let len = bytes.as_bytes().len();
+        check_size(len, size)?;
         Ok((bytes, len))
-    }
-
-    fn read_with(&self, size: usize, consume: impl FnOnce(&[u8])) -> io::Result<usize> {
-        let (chunk, len) = self.read_chunk(size)?;
-        consume(&chunk.as_bytes()[..len]);
-        Ok(len)
     }
 }
 
-fn check_size(got: usize, asked: usize) -> io::Result<()> {
+pub(crate) fn check_size(got: usize, asked: usize) -> io::Result<()> {
     if got > asked {
         return Err(Error::OverlongRead { got, asked }.into());
     }
     Ok(())
 }
 
-fn snapshot(result: Bound<'_, PyAny>, size: usize) -> io::Result<Bound<'_, PyBytes>> {
+fn snapshot<'py>(result: &Bound<'py, PyAny>, size: usize) -> io::Result<Bound<'py, PyBytes>> {
     if result.is_none() {
         return Err(Error::would_block_read().into());
     }
     let py = result.py();
-    let view = result
-        .cast_into::<PyMemoryView>()
-        .or_else(|err| PyMemoryView::from(&err.into_inner()))
-        .map_err(Error::wrong_payload::<BinaryPayload>)?;
+    let view = PyMemoryView::from(result).map_err(Error::wrong_payload::<BinaryPayload>)?;
     // Reject oversized buffers before allocating a copy. len(view) counts elements, not bytes.
-    let nbytes = view
-        .getattr(intern!(py, "nbytes"))
-        .and_then(|n| n.extract::<usize>())
-        .map_err(Error::wrong_payload::<BinaryPayload>)?;
-    check_size(nbytes, size)?;
+    check_size(view.getattr(intern!(py, "nbytes"))?.extract()?, size)?;
     // The buffer may be mutable or strided.
-    Ok(view
-        .call_method0(intern!(py, "tobytes"))
-        .and_then(|bytes| bytes.cast_into::<PyBytes>().map_err(Into::into))
-        .map_err(Error::wrong_payload::<BinaryPayload>)?)
+    let bytes = view.call_method0(intern!(py, "tobytes"))?;
+    Ok(bytes.cast_into().map_err(PyErr::from)?)
 }
 
 /// The first read size of [`read_to_end`](Read::read_to_end), as std's default buffer.
@@ -147,7 +118,9 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         if buf.is_empty() {
             return Ok(0);
         }
-        self.read_with(buf.len(), |bytes| buf[..bytes.len()].copy_from_slice(bytes))
+        let (bytes, len) = self.read_chunk(buf.len())?;
+        buf[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+        Ok(len)
     }
 
     /// Std's contract, but appending each `bytes` Python returns rather than zero-filling spare
@@ -157,12 +130,16 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         // Start from the capacity the caller reserved and double while reads fill up, as std does.
         let mut size = (out.capacity() - start).clamp(FIRST_BULK_READ, MAX_BULK_READ);
         loop {
-            match self.read_with(size, |bytes| out.extend_from_slice(bytes)) {
-                Ok(0) => return Ok(out.len() - start),
-                Ok(got) if got == size => size = (size * 2).min(MAX_BULK_READ),
-                Ok(_) => {}
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) => return Err(err),
+            let (bytes, len) = match self.read_chunk(size) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if len == 0 {
+                return Ok(out.len() - start);
+            }
+            out.extend_from_slice(&bytes.as_bytes()[..len]);
+            if len == size {
+                size = (size * 2).min(MAX_BULK_READ);
             }
         }
     }
@@ -177,21 +154,14 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         };
         let result = self.read_to_end(&mut bytes);
         match String::from_utf8(bytes) {
-            Ok(text) => {
-                if out.is_empty() {
-                    *out = text;
-                } else {
-                    out.push_str(&text);
-                }
-                result
+            Ok(text) if out.is_empty() => *out = text,
+            Ok(text) => out.push_str(&text),
+            Err(err) => {
+                result?;
+                return Err(io::Error::new(io::ErrorKind::InvalidData, err.utf8_error()));
             }
-            Err(invalid) => result.and_then(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    invalid.utf8_error(),
-                ))
-            }),
         }
+        result
     }
 }
 
@@ -200,13 +170,7 @@ impl<const READ: bool, const SEEK: bool, const FILENO: bool> Write
 {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let obj = self.as_py_object();
-        let py = obj.py();
-        crate::write::write_result(
-            py,
-            obj.call_method1(intern!(py, "write"), (PyBytes::new(py, buf),)),
-            buf.len(),
-            "bytes",
-        )
+        crate::write::write(obj, PyBytes::new(obj.py(), buf), buf.len(), "bytes")
     }
 
     /// Flushes the object, or does nothing if it has no `flush`.

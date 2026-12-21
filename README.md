@@ -185,7 +185,7 @@ Every wrapper comes in two forms:
 | Holds | its own reference to the object | a `Python<'py>` token |
 | Attaches to Python | by itself, on every call | never, you already are |
 | Release the GIL, move to another thread | ✅ `Send + 'static` | ❌ tied to `'py` |
-| 64 B reads over 1 MiB (see [benchmarks](pytests/README.md#measured-results)) | 419 µs | 373 µs (1.12× faster) |
+| 64 B reads over 1 MiB (see [benchmarks](pytests/README.md#measured-results)) | 405 µs | 353 µs (1.15× faster) |
 
 **Detached** is what `#[pyfunction]` arguments give you, and it shines when Rust does the heavy
 lifting. Release the GIL, and each read re-attaches only for as long as it takes:
