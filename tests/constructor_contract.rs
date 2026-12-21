@@ -1,7 +1,8 @@
 //! Construction is a snapshot, not a cache of methods or a lifetime guarantee.
 
+mod common;
+
 use pyo3::prelude::*;
-use pyo3::types::PyModule;
 use pyo3_io::{PyBinaryRead, PyBinaryWrite};
 use std::io::{Read, Write};
 
@@ -9,13 +10,11 @@ use std::io::{Read, Write};
 fn later_mutations_are_observed_and_validated() {
     Python::initialize();
     Python::attach(|py| {
-        let module = PyModule::from_code(
+        let object = common::eval(
             py,
-            c"class Stream:\n def read(self, size): return b'a'\n def write(self, data): return len(data)\nstream = Stream()\n",
-            c"constructor.py",
-            c"constructor",
-        ).unwrap();
-        let object = module.getattr("stream").unwrap();
+            "class Stream:\n def read(self, size): return b'a'\n def write(self, data): return len(data)\nstream = Stream()\n",
+            "stream",
+        );
         let mut reader = PyBinaryRead::py_new(object.clone()).unwrap();
         let mut writer = PyBinaryWrite::py_new(object.clone()).unwrap();
         object.setattr("read", py.None()).unwrap();

@@ -1,20 +1,12 @@
 //! Text streams count characters and carry opaque Python positions.
+mod common;
+
 use pyo3::prelude::*;
-use pyo3::types::PyModule;
 use pyo3_io::{PyTextRead, PyTextReadSeek, PyTextSeek, PyTextWrite};
-use std::ffi::CString;
 use std::io::ErrorKind;
 
 fn fixture<'py>(py: Python<'py>, source: &str) -> Bound<'py, PyAny> {
-    PyModule::from_code(
-        py,
-        &CString::new(source).unwrap(),
-        c"fixture.py",
-        c"fixture",
-    )
-    .unwrap()
-    .getattr("stream")
-    .unwrap()
+    common::eval(py, source, "stream")
 }
 
 #[test]

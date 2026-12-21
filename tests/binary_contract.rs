@@ -1,6 +1,9 @@
 //! Binary readers follow the Python buffer protocol and Rust's `Read` contract.
 
-use pyo3::{prelude::*, types::PyModule};
+mod common;
+
+use common::eval;
+use pyo3::prelude::*;
 use pyo3_io::PyBinaryRead;
 use std::{
     ffi::CString,
@@ -10,7 +13,7 @@ use std::{
 fn reader(events: &str) -> PyBinaryRead {
     Python::initialize();
     Python::attach(|py| {
-        let code = CString::new(format!(
+        let code = format!(
             r#"
 from array import array
 class Reader:
@@ -25,16 +28,8 @@ class Reader:
         return value
 reader = Reader()
 "#
-        ))
-        .unwrap();
-        let module = PyModule::from_code(
-            py,
-            &code,
-            pyo3::ffi::c_str!("contract.py"),
-            pyo3::ffi::c_str!("contract"),
-        )
-        .unwrap();
-        PyBinaryRead::py_new(module.getattr("reader").unwrap()).unwrap()
+        );
+        PyBinaryRead::py_new(eval(py, &code, "reader")).unwrap()
     })
 }
 
@@ -42,9 +37,9 @@ reader = Reader()
 fn read_bytes_keeps_the_original_bytes_and_snapshots_other_buffers() {
     Python::initialize();
     Python::attach(|py| {
-        let module = PyModule::from_code(
+        let obj = eval(
             py,
-            c"
+            "
 class Reader:
     data = bytearray(b'abcdef')
     original = bytes(data)
@@ -53,11 +48,8 @@ class Reader:
         return next(self.chunks)
 reader = Reader()
 ",
-            c"chunks.py",
-            c"chunks",
-        )
-        .unwrap();
-        let obj = module.getattr("reader").unwrap();
+            "reader",
+        );
         let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
         let original = file.read_bytes(6).unwrap();
         assert!(original.is(obj.getattr("original").unwrap()));
@@ -255,7 +247,7 @@ fn read_to_end_rejects_an_overlong_chunk_and_keeps_what_came_before() {
 
 /// Reads `len` bytes of a repeating pattern, recording every size it is asked for.
 fn recording_reader(py: Python<'_>, len: usize) -> (PyBinaryRead, Bound<'_, PyAny>) {
-    let code = CString::new(format!(
+    let code = format!(
         r#"
 class Reader:
     def __init__(self, data):
@@ -266,10 +258,8 @@ class Reader:
         return bytes(chunk)
 reader = Reader((bytes(range(256)) * ({len} // 256 + 1))[:{len}])
 "#
-    ))
-    .unwrap();
-    let module = PyModule::from_code(py, &code, c"sizes.py", c"sizes").unwrap();
-    let reader = module.getattr("reader").unwrap();
+    );
+    let reader = eval(py, &code, "reader");
     (PyBinaryRead::py_new(reader.clone()).unwrap(), reader)
 }
 

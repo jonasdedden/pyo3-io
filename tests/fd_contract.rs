@@ -1,8 +1,9 @@
 //! Descriptor duplication owns a new lifetime rather than borrowing Python's descriptor.
 #![cfg(unix)]
 
+mod common;
+
 use pyo3::prelude::*;
-use pyo3::types::PyModule;
 use pyo3_io::PyBinaryFileno;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -47,15 +48,8 @@ fn unavailable_and_invalid_descriptors_are_errors() {
             .unwrap()
             .try_clone_fd()
             .is_err());
-        let module = PyModule::from_code(
-            py,
-            c"class Invalid:\n    def fileno(self): return -1\n",
-            c"fd_contract.py",
-            c"fd_contract",
-        )
-        .unwrap();
-        let invalid =
-            PyBinaryFileno::py_new(module.getattr("Invalid").unwrap().call0().unwrap()).unwrap();
+        let source = "class Invalid:\n    def fileno(self): return -1\ninvalid = Invalid()";
+        let invalid = PyBinaryFileno::py_new(common::eval(py, source, "invalid")).unwrap();
         assert_eq!(
             invalid.try_clone_fd().unwrap_err().raw_os_error(),
             Some(libc::EBADF)
