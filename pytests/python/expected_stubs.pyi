@@ -1,48 +1,59 @@
-from _typeshed import ReadableBuffer
-from typing import Any, Protocol, SupportsIndex
+from typing import Any, Protocol, SupportsIndex, type_check_only
+from typing_extensions import Buffer
 
-__all__ = ["SupportsBinaryFileno", "SupportsBinaryRead", "SupportsBinaryReadSeek", "SupportsBinaryReadWrite", "SupportsBinaryReadWriteSeekFileno", "SupportsBinaryWrite", "SupportsTextFileno", "SupportsTextRead", "SupportsTextReadSeek", "SupportsTextReadWrite", "SupportsTextWrite", "bench_construct", "bench_read", "bench_text_read", "bench_text_write", "bench_write", "binary_everything", "binary_fileno", "binary_fileno_via_as_raw_fd", "binary_read_all", "binary_read_all_bound", "binary_read_exactly", "binary_read_write", "binary_seek_roundtrip", "binary_write", "filelike_fileno", "filelike_read_all", "filelike_read_once", "filelike_text_as_bytes", "filelike_text_read_all", "filelike_write", "legacy_fileno", "legacy_read_all", "legacy_read_all_text", "legacy_read_once", "legacy_write", "read_on_another_thread", "text_fileno", "text_read_all", "text_read_chars", "text_read_write", "text_seek_roundtrip", "text_write"]
+__all__ = ["bench_construct", "bench_read", "bench_text_read", "bench_text_write", "bench_write", "binary_everything", "binary_fileno", "binary_fileno_via_as_raw_fd", "binary_read_all", "binary_read_all_bound", "binary_read_exactly", "binary_read_write", "binary_seek_roundtrip", "binary_write", "filelike_fileno", "filelike_read_all", "filelike_read_once", "filelike_text_as_bytes", "filelike_text_read_all", "filelike_write", "legacy_fileno", "legacy_read_all", "legacy_read_all_text", "legacy_read_once", "legacy_write", "read_on_another_thread", "text_fileno", "text_read_all", "text_read_chars", "text_read_write", "text_seek_roundtrip", "text_write"]
 
-class SupportsBinaryFileno(Protocol):
-    def fileno(self, /) -> int: ...
+@type_check_only
+class _SupportsBinaryFileno(Protocol):
+    def fileno(self, /) -> SupportsIndex: ...
 
-class SupportsBinaryRead(Protocol):
-    def read(self, size: int, /) -> ReadableBuffer | None: ...
+@type_check_only
+class _SupportsBinaryRead(Protocol):
+    def read(self, size: int, /) -> Buffer | None: ...
 
-class SupportsBinaryReadSeek(Protocol):
-    def read(self, size: int, /) -> ReadableBuffer | None: ...
-    def seek(self, offset: int, whence: int, /) -> int: ...
+@type_check_only
+class _SupportsBinaryReadSeek(Protocol):
+    def read(self, size: int, /) -> Buffer | None: ...
+    def seek(self, offset: int, whence: int, /) -> SupportsIndex: ...
 
-class SupportsBinaryReadWrite(Protocol):
-    def read(self, size: int, /) -> ReadableBuffer | None: ...
-    def write(self, data: bytes, /) -> int | None: ...
+@type_check_only
+class _SupportsBinaryReadWrite(Protocol):
+    def read(self, size: int, /) -> Buffer | None: ...
+    def write(self, data: bytes, /) -> SupportsIndex | None: ...
 
-class SupportsBinaryReadWriteSeekFileno(Protocol):
-    def fileno(self, /) -> int: ...
-    def read(self, size: int, /) -> ReadableBuffer | None: ...
-    def seek(self, offset: int, whence: int, /) -> int: ...
-    def write(self, data: bytes, /) -> int | None: ...
+@type_check_only
+class _SupportsBinaryReadWriteSeekFileno(Protocol):
+    def fileno(self, /) -> SupportsIndex: ...
+    def read(self, size: int, /) -> Buffer | None: ...
+    def seek(self, offset: int, whence: int, /) -> SupportsIndex: ...
+    def write(self, data: bytes, /) -> SupportsIndex | None: ...
 
-class SupportsBinaryWrite(Protocol):
-    def write(self, data: bytes, /) -> int | None: ...
+@type_check_only
+class _SupportsBinaryWrite(Protocol):
+    def write(self, data: bytes, /) -> SupportsIndex | None: ...
 
-class SupportsTextFileno(Protocol):
-    def fileno(self, /) -> int: ...
+@type_check_only
+class _SupportsTextFileno(Protocol):
+    def fileno(self, /) -> SupportsIndex: ...
 
-class SupportsTextRead(Protocol):
+@type_check_only
+class _SupportsTextRead(Protocol):
     def read(self, size: int, /) -> str | None: ...
 
-class SupportsTextReadSeek(Protocol):
+@type_check_only
+class _SupportsTextReadSeek(Protocol):
     def read(self, size: int, /) -> str | None: ...
     def seek(self, offset: int, whence: int, /) -> int: ...
     def tell(self, /) -> int: ...
 
-class SupportsTextReadWrite(Protocol):
+@type_check_only
+class _SupportsTextReadWrite(Protocol):
     def read(self, size: int, /) -> str | None: ...
-    def write(self, data: str, /) -> int | None: ...
+    def write(self, data: str, /) -> SupportsIndex | None: ...
 
-class SupportsTextWrite(Protocol):
-    def write(self, data: str, /) -> int | None: ...
+@type_check_only
+class _SupportsTextWrite(Protocol):
+    def write(self, data: str, /) -> SupportsIndex | None: ...
 
 def bench_construct(obj: Any, implementation: str, count: SupportsIndex) -> None:
     """
@@ -72,37 +83,37 @@ def bench_write(obj: Any, implementation: str, data: bytes, count: SupportsIndex
     Constructs once and reuses the borrowed input slice; flush is identical for all paths.
     """
 
-def binary_everything(file: SupportsBinaryReadWriteSeekFileno, data: bytes) -> tuple[int, int]: ...
-def binary_fileno(file: SupportsBinaryFileno) -> int: ...
+def binary_everything(file: _SupportsBinaryReadWriteSeekFileno, data: bytes) -> tuple[int, int]: ...
+def binary_fileno(file: _SupportsBinaryFileno) -> int: ...
 
-def binary_fileno_via_as_raw_fd(file: SupportsBinaryFileno) -> int:
+def binary_fileno_via_as_raw_fd(file: _SupportsBinaryFileno) -> int:
     """
     Through `AsRawFd`, which panics where `fileno` returns an error.
     """
 
-def binary_read_all(file: SupportsBinaryRead) -> bytes:
+def binary_read_all(file: _SupportsBinaryRead) -> bytes:
     """
     Reads the whole stream with bounded reads and standard Rust retry semantics.
     """
 
-def binary_read_all_bound(file: SupportsBinaryRead) -> bytes:
+def binary_read_all_bound(file: _SupportsBinaryRead) -> bytes:
     """
     The same read with the token held throughout: no attaching happens inside the loop.
     """
 
-def binary_read_exactly(file: SupportsBinaryRead, n: SupportsIndex) -> bytes:
+def binary_read_exactly(file: _SupportsBinaryRead, n: SupportsIndex) -> bytes:
     """
     One `read(n)` into a fixed buffer: exactly the bytes Python handed over.
     """
 
-def binary_read_write(file: SupportsBinaryReadWrite, data: bytes) -> int: ...
+def binary_read_write(file: _SupportsBinaryReadWrite, data: bytes) -> int: ...
 
-def binary_seek_roundtrip(file: SupportsBinaryReadSeek) -> bytes:
+def binary_seek_roundtrip(file: _SupportsBinaryReadSeek) -> bytes:
     """
     Reads, seeks back to the start and reads again, to show `Seek` working on bytes.
     """
 
-def binary_write(file: SupportsBinaryWrite, data: bytes) -> int: ...
+def binary_write(file: _SupportsBinaryWrite, data: bytes) -> int: ...
 
 def filelike_fileno(obj: Any) -> int:
     """
@@ -163,28 +174,28 @@ def legacy_write(obj: Any, data: bytes) -> int:
     because `pyo3-file` has to decode them to hand Python a `str`.
     """
 
-def read_on_another_thread(file: SupportsBinaryRead) -> int:
+def read_on_another_thread(file: _SupportsBinaryRead) -> int:
     """
     Reads on a thread of its own while this one releases the GIL; each read attaches for itself.
     """
 
-def text_fileno(file: SupportsTextFileno) -> int: ...
+def text_fileno(file: _SupportsTextFileno) -> int: ...
 
-def text_read_all(file: SupportsTextRead) -> str:
+def text_read_all(file: _SupportsTextRead) -> str:
     """
     Reads the whole stream as text using bounded character reads.
     """
 
-def text_read_chars(file: SupportsTextRead, n: SupportsIndex) -> str:
+def text_read_chars(file: _SupportsTextRead, n: SupportsIndex) -> str:
     """
     Reads at most `n` **characters**, the unit Python counts a text read in.
     """
 
-def text_read_write(file: SupportsTextReadWrite, text: str) -> int: ...
+def text_read_write(file: _SupportsTextReadWrite, text: str) -> int: ...
 
-def text_seek_roundtrip(file: SupportsTextReadSeek, n: SupportsIndex) -> tuple[str, str]:
+def text_seek_roundtrip(file: _SupportsTextReadSeek, n: SupportsIndex) -> tuple[str, str]:
     """
     Uses `tell` to make a cookie and `seek_to` to come back to it.
     """
 
-def text_write(file: SupportsTextWrite, text: str) -> int: ...
+def text_write(file: _SupportsTextWrite, text: str) -> int: ...

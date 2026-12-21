@@ -147,7 +147,7 @@ class TestMisbehavingObjects:
 
 
 class TestBufferReturnTypes:
-    """The protocol says `ReadableBuffer`, and every one of these is accepted at runtime."""
+    """The protocol says `Buffer`, and every one of these is accepted at runtime."""
 
     @staticmethod
     def _reader(value: bytes | bytearray | memoryview) -> Any:

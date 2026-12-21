@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Standard checks need only published dependencies; custom stub generation is opt-in.
+# Stub generation is opt-in, as it needs PyO3's stub generator.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 crate="$(dirname "$here")"
@@ -11,14 +11,14 @@ for arg in "$@"; do
         --bench) bench=1 ;;
         --help)
             echo "Usage: $0 [--stubs] [--bench]"
-            echo "--stubs requires PYO3_INTROSPECTION or PYO3_CHECKOUT with attach_to_root support."
+            echo "--stubs requires PYO3_INTROSPECTION or PYO3_CHECKOUT at the PyO3 revision Cargo.toml pins."
             exit 0
             ;;
         *) echo "Unknown argument: $arg" >&2; exit 2 ;;
     esac
 done
 if (( stubs )) && [[ -z "${PYO3_INTROSPECTION:-}" && -z "${PYO3_CHECKOUT:-}" ]]; then
-    echo "--stubs requires PYO3_INTROSPECTION or PYO3_CHECKOUT with attach_to_root support." >&2
+    echo "--stubs requires PYO3_INTROSPECTION or PYO3_CHECKOUT at the PyO3 revision Cargo.toml pins." >&2
     exit 2
 fi
 export PYTESTS_PROFILE=release
@@ -49,14 +49,18 @@ artifact="$(python3 "$here/python/_extension.py" --profile release)"
 
 if (( stubs )); then
     step "generate type stubs"
+    # The stubs depend on the Python version, e.g. where `Buffer` is imported from: build for
+    # the oldest supported one, in a target directory of its own to keep the other build.
+    stub_artifact="$(PYO3_PYTHON="$(uv python find 3.11)" CARGO_TARGET_DIR="$here/target/stubs" \
+        python3 "$here/python/_extension.py" --profile release)"
     output="$here/typecheck/pyo3_io_tests-stubs"
     if [[ -n "${PYO3_INTROSPECTION:-}" ]]; then
-        "$PYO3_INTROSPECTION" "$artifact" pyo3_io_tests "$output"
+        "$PYO3_INTROSPECTION" "$stub_artifact" pyo3_io_tests "$output"
     else
         cargo run --locked --quiet -p pyo3-introspection \
             --manifest-path "$PYO3_CHECKOUT/Cargo.toml" \
             --target-dir "$here/target/introspection" -- \
-            "$artifact" pyo3_io_tests "$output"
+            "$stub_artifact" pyo3_io_tests "$output"
     fi
 fi
 

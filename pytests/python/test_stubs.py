@@ -30,34 +30,56 @@ class TestStubContent:
         emitted = {
             line.split("(")[0].removeprefix("class ")
             for line in stub_source.splitlines()
-            if line.startswith("class Supports")
+            if line.startswith("class _Supports")
         }
         assert emitted == {
-            "SupportsBinaryFileno",
-            "SupportsBinaryRead",
-            "SupportsBinaryReadSeek",
-            "SupportsBinaryReadWrite",
-            "SupportsBinaryReadWriteSeekFileno",
-            "SupportsBinaryWrite",
-            "SupportsTextFileno",
-            "SupportsTextRead",
-            "SupportsTextReadSeek",
-            "SupportsTextReadWrite",
-            "SupportsTextWrite",
+            "_SupportsBinaryFileno",
+            "_SupportsBinaryRead",
+            "_SupportsBinaryReadSeek",
+            "_SupportsBinaryReadWrite",
+            "_SupportsBinaryReadWriteSeekFileno",
+            "_SupportsBinaryWrite",
+            "_SupportsTextFileno",
+            "_SupportsTextRead",
+            "_SupportsTextReadSeek",
+            "_SupportsTextReadWrite",
+            "_SupportsTextWrite",
         }
 
     def test_binary_and_text_payloads_are_distinct(self, stub_source: str) -> None:
-        assert "def read(self, size: int, /) -> ReadableBuffer | None: ..." in stub_source
+        assert "def read(self, size: int, /) -> Buffer | None: ..." in stub_source
         assert "def read(self, size: int, /) -> str | None: ..." in stub_source
-        assert "def write(self, data: bytes, /) -> int | None: ..." in stub_source
-        assert "def write(self, data: str, /) -> int | None: ..." in stub_source
+        assert "def write(self, data: bytes, /) -> SupportsIndex | None: ..." in stub_source
+        assert "def write(self, data: str, /) -> SupportsIndex | None: ..." in stub_source
+
+    def test_protocols_exist_only_for_type_checkers(self, stub_source: str) -> None:
+        """They are not importable at runtime, so they are private and not exported."""
+        import ast
+
+        module = ast.parse(stub_source)
+        exported = next(
+            node.value
+            for node in module.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets
+            )
+        )
+        assert isinstance(exported, ast.List)
+        assert not [name for name in exported.elts if "Supports" in ast.literal_eval(name)]
+        for node in module.body:
+            if isinstance(node, ast.ClassDef):
+                assert node.name.startswith("_Supports")
+                assert [ast.unparse(decorator) for decorator in node.decorator_list] == [
+                    "type_check_only"
+                ]
 
     def test_protocols_require_exactly_the_named_capabilities(self, stub_source: str) -> None:
         """Text seeking also requires `tell`; `flush` is never required, as it is optional."""
         import ast
 
         for node in ast.parse(stub_source).body:
-            if not isinstance(node, ast.ClassDef) or not node.name.startswith("Supports"):
+            if not isinstance(node, ast.ClassDef) or not node.name.startswith("_Supports"):
                 continue
             expected = {
                 method.lower()
@@ -85,5 +107,5 @@ class TestStubContent:
         for line in stub_source.splitlines():
             if line.startswith("def ") and not line.startswith(comparison):
                 assert (
-                    ": Supports" in line or ": int" in line or ": bytes" in line or ": str" in line
+                    ": _Supports" in line or ": int" in line or ": bytes" in line or ": str" in line
                 ), line

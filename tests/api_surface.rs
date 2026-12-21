@@ -35,6 +35,20 @@ fn every_alias_is_send_and_sync() {
     assert_send_sync::<PyTextReadWriteSeekFileno>();
 }
 
+/// Implemented twice for a `Send` type, so naming `some_item` on one is ambiguous: this only
+/// compiles for types that are not `Send`.
+trait AmbiguousIfSend<A> {
+    fn some_item() {}
+}
+impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+// The bound form cannot leave the thread; that is what the detached form is for.
+const _: fn() = || {
+    let _ = <BoundPyBinaryRead<'static> as AmbiguousIfSend<_>>::some_item;
+    let _ = <BoundPyTextReadWriteSeekFileno<'static> as AmbiguousIfSend<_>>::some_item;
+};
+
 #[test]
 fn text_files_have_the_character_api() {
     // Only checks that the signatures resolve; nothing is called.
@@ -112,8 +126,8 @@ fn files_can_be_given_to_consumers_that_know_nothing_about_python() {
     }
 }
 
-/// The bound form carries the same capabilities; tests/ui/bound_file_is_not_send.rs checks that
-/// it cannot leave the thread.
+/// The bound form carries the same capabilities; the `AmbiguousIfSend` check above makes sure it
+/// cannot leave the thread.
 #[test]
 fn the_bound_form_mirrors_the_detached_one() {
     assert_read::<BoundPyBinaryRead<'_>>();
