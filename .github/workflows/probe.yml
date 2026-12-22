@@ -1,0 +1,14 @@
+name: macOS runner probe
+on:
+  push:
+    branches: [claude/macos-runner-probe]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26-intel]
+    steps:
+      - run: uname -m && sw_vers
