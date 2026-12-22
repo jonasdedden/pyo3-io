@@ -112,6 +112,10 @@ const MIN_BULK_READ: usize = 8 * 1024;
 /// Reads from a fast source stop growing here, keeping each `bytes` Python allocates below glibc's
 /// 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
 const MAX_LOCAL_READ: usize = 64 * 1024;
+/// The pieces in which `read_exact` reads a fast [local](is_local) source. Larger than
+/// [`MAX_LOCAL_READ`], as threads that read files at the same time wait for each other's GIL with
+/// every call. All pieces have the same size, so the allocator can reuse the memory of the last one.
+const LOCAL_PIECE: usize = 256 * 1024;
 /// A 64 KiB read takes a fast source some 10 µs. From this long on, assume a round trip per call,
 /// so that asking for more at once pays for its page faults.
 const ROUND_TRIP: Duration = Duration::from_micros(100);
@@ -208,7 +212,7 @@ impl SlowReads {
         self.is_slow()
     }
 
-    /// Accounts for a read of more than [`MAX_LOCAL_READ`], made because the source is slow. It
+    /// Accounts for a read of more than [`LOCAL_PIECE`], made because the source is slow. It
     /// takes long whether or not it had to wait, so it only brings closer the next small read,
     /// which tells: if that is slow, the source is slow again at once.
     fn after_large_read(&mut self, elapsed: Duration) {
@@ -245,7 +249,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
 
     /// Std's contract, but asking a source that is not local for all of `buf` at once.
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() <= MAX_LOCAL_READ || !is_local(self.as_py_object())? {
+        if buf.len() <= LOCAL_PIECE || !is_local(self.as_py_object())? {
             return self.fill(buf);
         }
         let mut max = None;
@@ -254,15 +258,15 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         while !rest.is_empty() {
             let size = if self.slow_reads.is_slow() {
                 *max.get_or_insert_with(|| match is_stream(self.as_py_object()) {
-                    true => MAX_LOCAL_READ,
+                    true => LOCAL_PIECE,
                     false => len.div_ceil(2).max(MIN_SLOW_READ),
                 })
             } else {
-                MAX_LOCAL_READ
+                LOCAL_PIECE
             };
             let (part, tail) = rest.split_at_mut(size.min(rest.len()));
             rest = tail;
-            let is_large = part.len() > MAX_LOCAL_READ;
+            let is_large = part.len() > LOCAL_PIECE;
             let asked = Instant::now();
             self.fill(part)?;
             if is_large {

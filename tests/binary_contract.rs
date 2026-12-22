@@ -249,6 +249,10 @@ fn read_to_end_rejects_an_overlong_chunk_and_keeps_what_came_before() {
     assert_eq!(out, b"prefixab");
 }
 
+/// The most that `read_exact` and `read_to_end` ask a fast local source for at once.
+const EXACT_PIECE: usize = 256 * 1024;
+const TO_END_PIECE: usize = 64 * 1024;
+
 /// Reads `len` bytes of a repeating pattern, recording every size it is asked for.
 fn recording_reader(py: Python<'_>, len: usize) -> (PyBinaryRead, Bound<'_, PyAny>) {
     let code = format!(
@@ -300,7 +304,7 @@ fn large_reads_are_split_only_for_fast_local_sources() {
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     Python::initialize();
     Python::attach(|py| {
-        let len = 1 << 20;
+        let len = 4 << 20;
         let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
         let mut buf = vec![0; len];
 
@@ -327,25 +331,24 @@ fn large_reads_are_split_only_for_fast_local_sources() {
             assert_eq!(buf, expected);
             asked(&reader)
         };
-        const SPLIT: usize = 64 * 1024;
-        for read_to_end in [false, true] {
+        for (read_to_end, piece) in [(false, EXACT_PIECE), (true, TO_END_PIECE)] {
             // The system can slow down any read, so allow for a few tries.
             let stays_split = (0..5).any(|_| {
                 let sizes = local_sizes(read_to_end, 0.0, None);
-                sizes.iter().all(|&size| size <= SPLIT)
+                sizes.iter().all(|&size| size <= piece)
             });
             assert!(stays_split, "{read_to_end}");
         }
         // A read as slow as one that has to wait for the GIL ends the splitting.
         let sizes = local_sizes(false, 0.005, None);
-        assert_eq!(sizes, [SPLIT, len - SPLIT]);
+        assert_eq!(sizes, [EXACT_PIECE, len - EXACT_PIECE]);
         let sizes = local_sizes(true, 0.005, None);
-        assert_eq!(sizes[..4], [SPLIT, 2 * SPLIT, 4 * SPLIT, 8 * SPLIT]);
-        assert_eq!(sizes.len(), 6, "{sizes:?}");
+        assert_eq!(sizes[..4], [1, 2, 4, 8].map(|n| n * TO_END_PIECE));
+        assert_eq!(sizes.len(), 8, "{sizes:?}");
         // So do several shorter waits, also when Python's buffer answers most reads.
-        for read_to_end in [false, true] {
+        for (read_to_end, piece) in [(false, EXACT_PIECE), (true, TO_END_PIECE)] {
             let sizes = local_sizes(read_to_end, 0.002, Some(vec![0, 4, 8, 12]));
-            assert!(sizes.iter().any(|&size| size > SPLIT), "{sizes:?}");
+            assert!(sizes.iter().any(|&size| size > piece), "{sizes:?}");
         }
     });
 }
@@ -368,7 +371,7 @@ pipe = io.FileIO(read)
         );
         let file = py.import("io").unwrap().call_method0("BytesIO").unwrap();
         for (raw, stays_split) in [(&pipe, true), (&file, false)] {
-            for read_to_end in [false, true] {
+            for (read_to_end, piece) in [(false, EXACT_PIECE), (true, TO_END_PIECE)] {
                 let len = 1 << 20;
                 let (file, reader) = recording_reader(py, len);
                 reader.setattr("raw", raw).unwrap();
@@ -386,7 +389,7 @@ pipe = io.FileIO(read)
                 }
                 assert_eq!(buf.len(), len);
                 let sizes = asked(&reader);
-                let split = sizes.iter().all(|&size| size <= 64 * 1024);
+                let split = sizes.iter().all(|&size| size <= piece);
                 assert_eq!(split, stays_split, "{sizes:?}");
             }
         }
@@ -399,7 +402,7 @@ fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     Python::initialize();
     Python::attach(|py| {
-        const SPLIT: usize = 64 * 1024;
+        const SPLIT: usize = EXACT_PIECE;
         let slow_local = |len| {
             let (file, reader) = recording_reader(py, len);
             let raw = py.import("io").unwrap().call_method0("BytesIO").unwrap();
