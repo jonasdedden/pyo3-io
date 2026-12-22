@@ -57,6 +57,15 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(ext.bench_read(stream, implementation, 3, False), (3, None))
             self.assertEqual(stream.reads, 2)
 
+    def test_streamed_bytes_reach_eof(self) -> None:
+        data = bytes(range(256)) * 17
+        for chunk in (1, 37, 4096):
+            stream = ObservedBytesIO(data)
+            self.assertEqual(
+                ext.bench_read(stream, "read_bytes-stream", chunk, True), (len(data), data)
+            )
+            self.assertEqual(stream.reads, -(-len(data) // chunk) + 1)
+
     def test_write_repetition_and_flush(self) -> None:
         for implementation in IMPLEMENTATIONS:
             for flush in (False, True):

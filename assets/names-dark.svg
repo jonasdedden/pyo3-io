@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 150" width="880" height="150" role="img">
+<title>How the type names are built</title>
+<rect x="0.5" y="0.5" width="879" height="149" rx="8" fill="#0d1117" stroke="#3d444d" stroke-width="1"/>
+<text x="32" y="42" fill="#9ca3ab" font-size="13" text-anchor="start" font-weight="400" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">always</text>
+<rect x="32" y="54" width="64" height="40" rx="8" fill="#474f58" fill-opacity="0.14" stroke="#474f58" stroke-width="1.5"/>
+<text x="64" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Py</text>
+<text x="106" y="81" fill="#9ca3ab" font-size="20" text-anchor="middle" font-weight="400" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">+</text>
+<text x="124" y="42" fill="#9ca3ab" font-size="13" text-anchor="start" font-weight="400" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">pick one</text>
+<rect x="124" y="54" width="104" height="40" rx="8" fill="#338ced" fill-opacity="0.14" stroke="#338ced" stroke-width="1.5"/>
+<text x="176" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Binary</text>
+<rect x="236" y="54" width="104" height="40" rx="8" fill="#338ced" fill-opacity="0.14" stroke="#338ced" stroke-width="1.5"/>
+<text x="288" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Text</text>
+<text x="350" y="81" fill="#9ca3ab" font-size="20" text-anchor="middle" font-weight="400" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">+</text>
+<text x="368" y="42" fill="#9ca3ab" font-size="13" text-anchor="start" font-weight="400" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">pick one or more, in this order</text>
+<rect x="368" y="54" width="104" height="40" rx="8" fill="#e76624" fill-opacity="0.14" stroke="#e76624" stroke-width="1.5"/>
+<text x="420" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Read</text>
+<rect x="480" y="54" width="104" height="40" rx="8" fill="#e76624" fill-opacity="0.14" stroke="#e76624" stroke-width="1.5"/>
+<text x="532" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Write</text>
+<rect x="592" y="54" width="104" height="40" rx="8" fill="#e76624" fill-opacity="0.14" stroke="#e76624" stroke-width="1.5"/>
+<text x="644" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Seek</text>
+<rect x="704" y="54" width="104" height="40" rx="8" fill="#e76624" fill-opacity="0.14" stroke="#e76624" stroke-width="1.5"/>
+<text x="756" y="80" fill="#efefef" font-size="16" text-anchor="middle" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">Fileno</text>
+<text x="32" y="128" fill="#9ca3ab" font-size="13" text-anchor="start" font-weight="400" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace">PyBinaryRead · PyTextReadSeek · PyBinaryReadWriteSeek</text>
+</svg>

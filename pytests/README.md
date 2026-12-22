@@ -22,6 +22,27 @@ python3 pytests/bench.py --ranges --memory --size 16777216 --repeats 9
 
 `--stubs` needs a PyO3 stub generator with `attach_to_root` support, and `pyright`. `bench.py` reports the median and spread of each workload; `--filter TEXT` runs only those whose label contains `TEXT`. `--memory` reports the peak process RSS of each binary bulk read, one fresh subprocess per case (Linux and macOS only).
 
+## The README's plots
+
+```sh
+python3 pytests/frontier.py        # measure, about a minute; writes frontier.json
+python3 pytests/render_assets.py   # redraw everything in assets/
+```
+
+`frontier.py` reads from an object whose `read` sleeps for 10 ms and then copies from memory. Every sample is a fresh process, and each figure is the median of five. The plotted numbers come from a 4-core Linux virtual machine with CPython 3.13.18, measured 2026-12-22.
+
+`read_to_end` on that source:
+
+| File | calls: pyo3-io | calls: others | peak RAM: pyo3-io | peak RAM: others |
+|---:|---:|---:|---:|---:|
+| 1 MiB | 6 | 17 | 2.3 MiB | 3.4 MiB |
+| 4 MiB | 8 | 19 | 5.9 MiB | 9.4 MiB |
+| 16 MiB | 10 | 21 | 20 MiB | 33 MiB |
+| 64 MiB | 14 | 23 | 85 MiB | 129 MiB |
+| 256 MiB | 17 | 25 | 312 MiB | 513 MiB |
+
+An `io.BufferedReader` around the source evens out the calls that reach it: 11 instead of 13 at 16 MiB, but 16 instead of 15 at 64 MiB.
+
 ## Measured results
 
 Median of three `python pytests/bench.py --repeats 9` runs, each figure itself the median of nine repeat means over ten calls: release build, otherwise idle Intel Core Ultra 7 258V, Linux 7.3, Python 3.14.10, measured 2026-12-20. Times are microseconds per complete operation, and every I/O row includes constructing one adapter. Factors are relative to the bound typed adapter, so above 1× is slower than it.
@@ -73,7 +94,9 @@ Median of three `python pytests/bench.py --repeats 9` runs, each figure itself t
 
 Bulk `read_to_end` is faster because it appends each returned `bytes` rather than zero-filling growing buffers. With 4 KiB or larger chunks, Python allocating and copying the payload dominates, so all adapters are within noise.
 
-Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB: page faults on larger allocations cost more than the extra calls. Any other source may pay a round trip per call, so `read_to_end` doubles its reads up to 4 MiB there and `read_exact` asks for everything at once.
+These tables predate the current `read_to_end` sizing, which starts at 64 KiB instead of 8 KiB.
+
+Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB: page faults on larger allocations cost more than the extra calls. For any other source, `read_exact` asks for everything at once. `read_to_end` stays at 64 KiB until a call takes 100 µs or more, which looks like a round trip. From then on it doubles its reads up to 4 MiB, and later asks for half of what it has already read.
 
 Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytests/bench.py --memory --size 16777216`, one fresh process per case). Growth is the peak minus the high-water mark before the read, so it includes the 16 MiB result itself:
 
@@ -120,11 +143,10 @@ near 4 KiB. The 16 MiB results below come from the same session as the table abo
 | `read_exact` via `pyo3-file` | 25,413 µs | +32.2 MiB |
 | `read_exact` via `pyo3-filelike` | 25,460 µs | +32.1 MiB |
 
-`bench.py` also reads this source through every adapter (`readinto-only read …` rows). In the same
-session, a 1 MiB `read_to_end` took 1.4 ms, compared with 0.30 ms via `pyo3-file` and 0.25 ms via
-`pyo3-filelike`: this source is not known to be local, so the reads grow and each zeroes a fresh
-`bytes`. In an earlier session, with 64 B, 4 KiB and 64 KiB buffers, this crate was within 5% of
-`pyo3-file`, and `pyo3-filelike` was up to 1.15× slower.
+`bench.py` also reads this source through every adapter (`readinto-only read …` rows). On the
+machine of the README's plots, a 1 MiB `read_to_end` took 94 µs, compared with 175 µs via either
+other crate. In an earlier session, with 64 B, 4 KiB and 64 KiB buffers, this crate was within 5%
+of `pyo3-file`, and `pyo3-filelike` was up to 1.15× slower.
 
 `read_exact` still copies once into its zeroed `Vec`. Rust memory is never handed to Python:
 a `readinto` could keep a view of it after the call returns.
