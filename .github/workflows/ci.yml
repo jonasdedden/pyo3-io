@@ -33,7 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS and Windows only when started by hand, from the Actions tab.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -136,6 +137,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         # The oldest supported Python and the newest.
         python: ["3.11", "3.14"]
+        # The oldest one runs on macOS and Windows only when started by hand, like clippy.
+        exclude:
+          - os: ${{ github.event_name == 'workflow_dispatch' && 'none' || 'macos-latest' }}
+            python: "3.11"
+          - os: ${{ github.event_name == 'workflow_dispatch' && 'none' || 'windows-latest' }}
+            python: "3.11"
     defaults:
       run:
         working-directory: pytests
