@@ -3,9 +3,17 @@ name = "pyo3-io"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Python file-like objects whose payload kind and capabilities are part of their Rust type"
+description = "Accept Python file objects in Rust, typed by what they hold (bytes or text) and what you can do with them"
 license = "MIT OR Apache-2.0"
-exclude = ["pytests"]
+repository = "https://github.com/jonasdedden/pyo3-io"
+documentation = "https://docs.rs/pyo3-io"
+readme = "README.md"
+keywords = ["pyo3", "python", "io", "file", "file-like"]
+categories = ["api-bindings", "external-ffi-bindings"]
+exclude = ["/.github", "/assets", "/pytests"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
