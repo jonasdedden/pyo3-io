@@ -64,11 +64,11 @@ The plots compare pyo3-io with [`pyo3-file`](https://crates.io/crates/pyo3-file)
 
 <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming.svg" width="880" alt="Two plots of throughput against peak RAM and CPU time for chunks of 1 to 16 MiB. With 16 MiB chunks, pyo3-io read_bytes peaks at 16 MiB of RAM, pyo3-file and pyo3-filelike at 32 MiB.">
 
-What it costs: creating a wrapper takes about 0.2 µs instead of 0.1 µs, because that is when the checks run. Plain `read(&mut buf)` calls with large buffers perform the same in all three crates. The [benchmark notes](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md#measured-results) have the numbers for local files, small reads, writes and text.
+The [benchmark notes](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md#measured-results) have the numbers for local files, small reads, writes and text.
 
 ## Why not `pyo3-file` or `pyo3-filelike`?
 
-Both work well for a binary file opened with `"rb"`. The difference is what happens at the edges:
+Both wrap any Python file in one or two generic types. With pyo3-io, the signature spells out exactly what a function needs, so the compiler catches far more mistakes, and most of the rest fail with a clear error up front:
 
 | | **pyo3-io** | `pyo3-file` | `pyo3-filelike` |
 |---|:---:|:---:|:---:|
@@ -91,7 +91,7 @@ Follow the track to spell a type name: what the file holds, then at least one th
 
 <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names.svg" width="880" alt="A track that starts at Py, branches into Binary or Text, and then passes Read, Write, Seek and Fileno, with a way around each.">
 
-So `PyBinaryRead`, `PyTextReadSeek` and `PyBinaryReadWriteSeek` all exist. You only get the methods you asked for. The docs have [the full list](https://docs.rs/pyo3-io/latest/pyo3_io/aliases/).
+So `PyBinaryRead`, `PyTextReadSeek` and `PyBinaryReadWriteSeek` all exist. Each type implements only the methods in its name, so calling `read` on a `PyBinaryWrite` doesn't compile. When the wrapper is created, before your function body runs, pyo3-io also checks that the Python object really has those methods and, for `io` objects, that it supports them. The docs have [the full list](https://docs.rs/pyo3-io/latest/pyo3_io/aliases/).
 
 ### Binary files are `std::io`
 
@@ -110,7 +110,7 @@ fn count_lines(source: PyBinaryRead) -> PyResult<usize> {
 
 ### Text files count characters
 
-Python text is characters, not bytes, so text types have their own small API. The encoding is chosen in Python, for example with `open("legacy.txt", encoding="latin-1")`.
+Python text is characters, not bytes, so text types have their own small API. It reads and writes `str` directly and safely: Python's `str` becomes a Rust `String` and back, and no character is ever cut in half.
 
 ```rust,no_run
 use pyo3::prelude::*;
@@ -127,7 +127,7 @@ fn peek(mut source: PyTextReadSeek) -> PyResult<String> {
 
 ### Skip the copy
 
-`read_bytes(size)` makes one Python call and hands you the `bytes` object it returned. Like any read it may come back short, and empty means the end of the file. Use `read_bytes_exact(size)` to get all of it.
+`read_bytes(size)` makes one Python call and hands you the `bytes` object it returned. There is no unnecessary copy involved. Use `read_bytes_exact(size)` when you need exactly that many bytes.
 
 ```rust,no_run
 use pyo3::{prelude::*, pybacked::PyBackedBytes};
@@ -163,7 +163,7 @@ fn digest(py: Python<'_>, mut source: PyBinaryRead) -> PyResult<usize> {
 }
 ```
 
-If you hold the GIL anyway, `source.into_bound(py)` saves attaching on every call. That makes many small reads about 1.15× faster.
+If you hold the GIL anyway, `source.into_bound(py)` saves attaching on every call. That can make a big difference in hot loops.
 
 ### Typed Python stubs (experimental)
 
