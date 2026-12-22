@@ -133,16 +133,22 @@ fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     static FILE_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     let py = obj.py();
-    let raw = obj.getattr_opt(intern!(py, "raw")).ok().flatten();
-    let source = raw.as_ref().unwrap_or(obj).get_type();
+    let source = raw_source(obj).get_type();
     Ok(source.is(BYTES_IO.import(py, "io", "BytesIO")?)
         || source.is(FILE_IO.import(py, "io", "FileIO")?))
 }
 
-/// Whether `obj` says that it cannot seek, like a pipe, which Python opens as a plain file too. Reads
-/// then wait for whoever writes to it, and return what is there however much they ask for.
+/// What `obj` exposes as `raw`, or else `obj` itself.
+fn raw_source<'py>(obj: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
+    let raw = obj.getattr_opt(intern!(obj.py(), "raw")).ok().flatten();
+    raw.unwrap_or_else(|| obj.clone())
+}
+
+/// Whether a [local](is_local) source cannot seek, like a pipe, which Python opens as a plain file
+/// too. Reads then wait for whoever writes to it, and return what is there however much they ask for.
+/// A wrapper may refuse to seek in a file that could, so this asks the file itself.
 fn is_stream(obj: &Bound<'_, PyAny>) -> bool {
-    crate::io_answer(obj.call_method0(intern!(obj.py(), "seekable"))) == Some(false)
+    crate::io_answer(raw_source(obj).call_method0(intern!(obj.py(), "seekable"))) == Some(false)
 }
 
 /// Notices when reads from a [local](is_local) source have to wait for the GIL.

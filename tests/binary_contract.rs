@@ -351,32 +351,46 @@ fn large_reads_are_split_only_for_fast_local_sources() {
 }
 
 #[test]
-fn slow_reads_from_a_pipe_stay_split() {
+fn slow_reads_stay_split_for_a_pipe_but_not_for_a_file_that_refuses_to_seek() {
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     Python::initialize();
     Python::attach(|py| {
         // Python opens a pipe as a plain file, but its reads wait for the writer.
-        for read_to_end in [false, true] {
-            let len = 1 << 20;
-            let (file, reader) = recording_reader(py, len);
-            let io = py.import("io").unwrap();
-            let raw = io.call_method0("BytesIO").unwrap();
-            reader.setattr("raw", raw).unwrap();
-            let not_seekable = eval(py, "f = lambda: False", "f");
-            reader.setattr("seekable", not_seekable).unwrap();
-            reader.setattr("round_trip", 0.005).unwrap();
-            let mut file = file.into_bound(py);
-            let mut buf = Vec::new();
-            if read_to_end {
-                file.read_to_end(&mut buf).unwrap();
-            } else {
-                buf.resize(len, 0);
-                file.read_exact(&mut buf).unwrap();
+        let pipe = eval(
+            py,
+            r#"
+import io, os
+read, write = os.pipe()
+os.close(write)
+pipe = io.FileIO(read)
+"#,
+            "pipe",
+        );
+        let file = py.import("io").unwrap().call_method0("BytesIO").unwrap();
+        for (raw, stays_split) in [(&pipe, true), (&file, false)] {
+            for read_to_end in [false, true] {
+                let len = 1 << 20;
+                let (file, reader) = recording_reader(py, len);
+                reader.setattr("raw", raw).unwrap();
+                // Only what is underneath tells whether it is a pipe.
+                let not_seekable = eval(py, "f = lambda: False", "f");
+                reader.setattr("seekable", not_seekable).unwrap();
+                reader.setattr("round_trip", 0.005).unwrap();
+                let mut file = file.into_bound(py);
+                let mut buf = Vec::new();
+                if read_to_end {
+                    file.read_to_end(&mut buf).unwrap();
+                } else {
+                    buf.resize(len, 0);
+                    file.read_exact(&mut buf).unwrap();
+                }
+                assert_eq!(buf.len(), len);
+                let sizes = asked(&reader);
+                let split = sizes.iter().all(|&size| size <= 64 * 1024);
+                assert_eq!(split, stays_split, "{sizes:?}");
             }
-            assert_eq!(buf.len(), len);
-            let sizes = asked(&reader);
-            assert!(sizes.iter().all(|&size| size <= 64 * 1024), "{sizes:?}");
         }
+        pipe.call_method0("close").unwrap();
     });
 }
 
