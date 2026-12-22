@@ -2,7 +2,9 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use pyo3_io::{BoundPyTextRead, PyBinaryRead, PyBinaryWrite, PyTextRead, PyTextWrite};
+use pyo3_io::{
+    BoundPyBinaryRead, BoundPyTextRead, PyBinaryRead, PyBinaryWrite, PyTextRead, PyTextWrite,
+};
 use std::io::{Read, Write};
 
 fn unknown(implementation: &str) -> PyErr {
@@ -72,11 +74,31 @@ fn read<R: Read>(mut file: R, chunk: usize, verify: bool) -> std::io::Result<(us
     Ok((count, result))
 }
 
-fn read_range<R: Read>(mut file: R, len: usize) -> std::io::Result<(usize, Vec<u8>)> {
-    let loops: usize = std::env::var("LOOPS").map_or(1, |x| x.parse().unwrap());
-    let mut data = vec![0; len];
-    for _ in 0..loops { file.read_exact(&mut data)?; std::hint::black_box(&data); }
-    Ok((len * loops, data))
+fn read_range<R: Read>(mut file: R, chunk: usize) -> std::io::Result<(usize, Vec<u8>)> {
+    let mut data = vec![0; chunk];
+    file.read_exact(&mut data)?;
+    Ok((std::hint::black_box(data.as_slice()).len(), data))
+}
+
+/// Streams to EOF, dropping each chunk before asking for the next one.
+fn stream_bytes(
+    file: &BoundPyBinaryRead<'_>,
+    chunk: usize,
+    verify: bool,
+) -> PyResult<(usize, Vec<u8>)> {
+    let mut result = Vec::new();
+    let mut count = 0;
+    loop {
+        let data = file.read_bytes(chunk)?;
+        let bytes = std::hint::black_box(data.as_bytes());
+        if bytes.is_empty() {
+            return Ok((count, result));
+        }
+        count += bytes.len();
+        if verify {
+            result.extend_from_slice(bytes);
+        }
+    }
 }
 
 /// read_bytes and the *exact implementations request one range of `chunk` bytes. Other implementations
@@ -98,6 +120,10 @@ pub fn bench_read(
             let data = file.read_bytes(chunk)?;
             let count = std::hint::black_box(data.as_bytes()).len();
             return Ok((count, verify.then(|| data.unbind())));
+        }
+        "read_bytes-stream" => {
+            let file = obj.extract::<PyBinaryRead>()?.into_bound(obj.py());
+            stream_bytes(&file, chunk, verify)?
         }
         "read_exact" => read_range(obj.extract::<PyBinaryRead>()?.into_bound(obj.py()), chunk)?,
         "legacy-exact" => read_range(pyo3_file::PyFileLikeObject::py_new(obj.clone())?, chunk)?,

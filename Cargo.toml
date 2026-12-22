@@ -1,7 +1,6 @@
 [package]
 name = "pyo3-io"
-# Set from the tag of the GitHub release, see .github/workflows/release.yml.
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Accept Python file objects in Rust, typed by what they hold (bytes or text) and what you can do with them"
