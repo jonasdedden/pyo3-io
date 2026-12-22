@@ -115,11 +115,6 @@ const MAX_LOCAL_READ: usize = 64 * 1024;
 /// A 64 KiB read takes a fast source some 10 µs. From this long on, assume a round trip per call,
 /// so that asking for more at once pays for its page faults.
 const ROUND_TRIP: Duration = Duration::from_micros(100);
-/// How many reads in a row have to take a [`ROUND_TRIP`] for a [local](is_local) source to count as
-/// slow. A file read releases the GIL, and while another thread runs Python code, getting it back
-/// takes some 5 ms, every time. A single slow read, though, is likely just the thread losing its
-/// core: that happens to about one in 3,000.
-const SLOW_LOCAL_READS: u32 = 2;
 /// Bulk reads that pay round trips double up to this. From there they stay at half of what has
 /// been read, still few calls without the memory of doubling, if that [pays](MIN_GAIN).
 const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
@@ -140,12 +135,29 @@ fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
         || source.is(FILE_IO.import(py, "io", "FileIO")?))
 }
 
-/// The number of reads in a row that took a [`ROUND_TRIP`], after one that took `elapsed`.
-fn count_slow(slow_reads: u32, elapsed: Duration) -> u32 {
-    if elapsed >= ROUND_TRIP {
-        slow_reads + 1
-    } else {
-        0
+/// Notices when reads from a [local](is_local) source keep taking a [`ROUND_TRIP`].
+///
+/// A file read releases the GIL, and while another thread runs Python code, getting it back takes
+/// some 5 ms, every time. A single slow read, though, is likely just the thread losing its core:
+/// that happens to about one in 3,000. So it takes a second one before the fast reads in between
+/// have made up for the first. There can be many of those, as Python's buffer may answer several
+/// reads after each one that reaches the file.
+#[derive(Default)]
+struct SlowReads {
+    count: u32,
+    /// By how much the reads since the first slow one exceed a [`ROUND_TRIP`] each.
+    excess: Duration,
+}
+
+impl SlowReads {
+    /// Whether the source is slow, given that its last read took `elapsed`.
+    fn is_slow_after(&mut self, elapsed: Duration) -> bool {
+        self.count += u32::from(elapsed >= ROUND_TRIP);
+        self.excess = (self.excess + elapsed).saturating_sub(ROUND_TRIP);
+        if self.excess.is_zero() {
+            self.count = 0;
+        }
+        self.count >= 2
     }
 }
 
@@ -167,7 +179,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         if size > MAX_LOCAL_READ && is_local(self.as_py_object())? {
             size = MAX_LOCAL_READ;
         }
-        let mut slow_reads = 0;
+        let mut slow_reads = SlowReads::default();
         let mut rest = buf;
         while !rest.is_empty() {
             let (part, tail) = rest.split_at_mut(size.min(rest.len()));
@@ -179,8 +191,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
                 // `Take` keeps std's `read_exact`, which loops over `read`.
                 self.take(part.len() as u64).read_exact(part)?;
             }
-            slow_reads = count_slow(slow_reads, asked.elapsed());
-            if slow_reads == SLOW_LOCAL_READS {
+            if slow_reads.is_slow_after(asked.elapsed()) {
                 size = usize::MAX;
             }
         }
@@ -197,7 +208,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             reserved => reserved.clamp(MIN_BULK_READ, MAX_LOCAL_READ),
         };
         let started = Instant::now();
-        let mut slow_reads = 0;
+        let mut slow_reads = SlowReads::default();
         // The time per byte until reads turned out to take a round trip.
         let mut first_pace = None;
         loop {
@@ -212,13 +223,11 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             let elapsed = asked.elapsed();
             out.extend_from_slice(&bytes.as_bytes()[..len]);
             let read = out.len() - start;
-            if first_pace.is_none() {
-                slow_reads = count_slow(slow_reads, elapsed);
-                if slow_reads == SLOW_LOCAL_READS
-                    || (slow_reads > 0 && !is_local(self.as_py_object())?)
-                {
-                    first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
-                }
+            if first_pace.is_none()
+                && (slow_reads.is_slow_after(elapsed)
+                    || (elapsed >= ROUND_TRIP && !is_local(self.as_py_object())?))
+            {
+                first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
             }
             if len == size {
                 let pace = elapsed.as_secs_f64() / len as f64;
@@ -338,5 +347,35 @@ impl<const READ: bool, const WRITE: bool, const FILENO: bool> Seek
 {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         Python::attach(|py| self.bind(py).seek(pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index of the read after which a local source counts as slow.
+    fn slow_after(micros: impl IntoIterator<Item = u64>) -> Option<usize> {
+        let mut slow_reads = SlowReads::default();
+        micros
+            .into_iter()
+            .position(|read| slow_reads.is_slow_after(Duration::from_micros(read)))
+    }
+
+    #[test]
+    fn a_local_source_is_slow_once_slow_reads_outweigh_the_fast_ones() {
+        assert_eq!(slow_after([10; 1000]), None);
+        // The thread lost its core now and then.
+        assert_eq!(slow_after([10, 300, 10, 10, 10, 300, 10, 10, 10]), None);
+        let lost_core = [&[4000][..], &[10; 100]].concat();
+        assert_eq!(slow_after(lost_core.repeat(10)), None);
+        // Waiting for the GIL on every read, or on those that Python's buffer cannot answer.
+        assert_eq!(slow_after([5000, 5000]), Some(1));
+        assert_eq!(slow_after([5000, 10, 5000]), Some(2));
+        let buffered = [&[5000][..], &[10; 15]].concat();
+        assert_eq!(slow_after(buffered.repeat(2)), Some(16));
+        // However many fast reads came before.
+        let late = [&[10; 10_000][..], &[5000, 10, 5000]].concat();
+        assert_eq!(slow_after(late), Some(10_002));
     }
 }

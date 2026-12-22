@@ -17,13 +17,15 @@ fn a_busy_thread_does_not_make_bulk_reads_of_a_file_crawl() {
     Python::attach(|py| {
         // Every read of a file releases the GIL and then waits a switch interval to get it back.
         // Reading in 64 KiB pieces throughout would take 128 of them: over 6 s.
-        let env = eval(
+        let class = eval(
             py,
             r#"
 import sys, tempfile, threading
 class Env:
+    def __init__(self, buffering):
+        self.buffering = buffering
     def __enter__(self):
-        self.file = tempfile.TemporaryFile()
+        self.file = tempfile.TemporaryFile(buffering=self.buffering)
         self.file.write(bytes(8 << 20))
         self.file.seek(0)
         self.interval = sys.getswitchinterval()
@@ -40,28 +42,37 @@ class Env:
         self.thread.join()
         sys.setswitchinterval(self.interval)
         self.file.close()
-env = Env()
 "#,
-            "env",
+            "Env",
         );
-        let source = env.call_method0("__enter__").unwrap();
-        let mut file = PyBinaryReadSeek::py_new(source).unwrap().into_bound(py);
-        let mut buf = vec![1; 8 << 20];
-        let started = Instant::now();
-        let exact = file.read_exact(&mut buf);
-        let exact_took = started.elapsed();
-        file.seek(SeekFrom::Start(0)).unwrap();
-        let mut all = Vec::new();
-        let started = Instant::now();
-        let to_end = file.read_to_end(&mut all);
-        let to_end_took = started.elapsed();
-        env.call_method1("__exit__", (py.None(), py.None(), py.None()))
-            .unwrap();
-        exact.unwrap();
-        to_end.unwrap();
-        assert!(buf.iter().chain(&all).all(|&byte| byte == 0));
-        assert_eq!(all.len(), 8 << 20);
-        assert!(exact_took < Duration::from_secs(3), "{exact_took:?}");
-        assert!(to_end_took < Duration::from_secs(3), "{to_end_took:?}");
+        // Unbuffered, the default up to Python 3.13, the default since, and a large one.
+        for buffering in [0, 8 << 10, 128 << 10, 1 << 20] {
+            let env = class.call1((buffering,)).unwrap();
+            let source = env.call_method0("__enter__").unwrap();
+            let mut file = PyBinaryReadSeek::py_new(source).unwrap().into_bound(py);
+            let mut buf = vec![1; 8 << 20];
+            let started = Instant::now();
+            let exact = file.read_exact(&mut buf);
+            let exact_took = started.elapsed();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            let mut all = Vec::new();
+            let started = Instant::now();
+            let to_end = file.read_to_end(&mut all);
+            let to_end_took = started.elapsed();
+            env.call_method1("__exit__", (py.None(), py.None(), py.None()))
+                .unwrap();
+            exact.unwrap();
+            to_end.unwrap();
+            assert!(buf.iter().chain(&all).all(|&byte| byte == 0));
+            assert_eq!(all.len(), 8 << 20);
+            assert!(
+                exact_took < Duration::from_secs(3),
+                "{buffering}: {exact_took:?}"
+            );
+            assert!(
+                to_end_took < Duration::from_secs(3),
+                "{buffering}: {to_end_took:?}"
+            );
+        }
     });
 }

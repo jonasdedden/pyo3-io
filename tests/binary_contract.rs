@@ -8,7 +8,11 @@ use pyo3_io::PyBinaryRead;
 use std::{
     ffi::CString,
     io::{self, Read},
+    sync::{Mutex, PoisonError},
 };
+
+/// Held by the tests that time reads, as they would slow each other down by competing for the GIL.
+static TIMING: Mutex<()> = Mutex::new(());
 
 fn reader(events: &str) -> PyBinaryRead {
     Python::initialize();
@@ -254,9 +258,9 @@ class Reader:
     def __init__(self, data):
         self.data, self.sizes = memoryview(data), []
         self.round_trip = self.per_mib = 0
-        self.only_slow = None  # The index of the one read that takes a round trip, if not all.
+        self.slow_reads = None  # The indices of the reads that take a round trip, if not all.
     def read(self, size):
-        if self.round_trip and self.only_slow in (None, len(self.sizes)):
+        if self.round_trip and (self.slow_reads is None or len(self.sizes) in self.slow_reads):
             time.sleep(self.round_trip)
         # Not slept, as some systems stretch short sleeps to several times their length.
         done = time.perf_counter() + self.per_mib * min(size, len(self.data)) / 2**20
@@ -291,6 +295,7 @@ fn read_bytes_makes_one_call_even_for_zero_short_reads_and_eof() {
 
 #[test]
 fn large_reads_are_split_only_for_fast_local_sources() {
+    let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     Python::initialize();
     Python::attach(|py| {
         let len = 1 << 20;
@@ -303,12 +308,12 @@ fn large_reads_are_split_only_for_fast_local_sources() {
         assert_eq!(asked(&reader), [len]);
 
         // A buffer over a file or `BytesIO` exposes it as `raw`.
-        let local_sizes = |read_to_end, round_trip: f64, only_slow: Option<usize>| {
+        let local_sizes = |read_to_end, round_trip: f64, slow_reads: Option<Vec<usize>>| {
             let (file, reader) = recording_reader(py, len);
             let raw = py.import("io").unwrap().call_method0("BytesIO").unwrap();
             reader.setattr("raw", raw).unwrap();
             reader.setattr("round_trip", round_trip).unwrap();
-            reader.setattr("only_slow", only_slow).unwrap();
+            reader.setattr("slow_reads", slow_reads).unwrap();
             let mut file = file.into_bound(py);
             let mut buf = Vec::new();
             if read_to_end {
@@ -322,26 +327,30 @@ fn large_reads_are_split_only_for_fast_local_sources() {
         };
         const SPLIT: usize = 64 * 1024;
         for read_to_end in [false, true] {
-            for (round_trip, only_slow) in [(0.0, None), (0.001, Some(3))] {
-                // The system can slow down any read, so allow for a few tries.
-                let stays_split = (0..5).any(|_| {
-                    let sizes = local_sizes(read_to_end, round_trip, only_slow);
-                    sizes.iter().all(|&size| size <= SPLIT)
-                });
-                assert!(stays_split, "{read_to_end} {only_slow:?}");
-            }
+            // The system can slow down any read, so allow for a few tries.
+            let stays_split = (0..5).any(|_| {
+                let sizes = local_sizes(read_to_end, 0.0, None);
+                sizes.iter().all(|&size| size <= SPLIT)
+            });
+            assert!(stays_split, "{read_to_end}");
         }
-        // Slow reads in a row, such as when each has to wait for the GIL, end the splitting.
+        // Slow reads, such as when each has to wait for the GIL, end the splitting.
         let sizes = local_sizes(false, 0.001, None);
         assert_eq!(sizes, [SPLIT, SPLIT, len - 2 * SPLIT]);
         let sizes = local_sizes(true, 0.001, None);
         assert_eq!(sizes[..4], [SPLIT, SPLIT, 2 * SPLIT, 4 * SPLIT]);
         assert_eq!(sizes.len(), 6, "{sizes:?}");
+        // Also when Python's buffer answers most reads, and only some have to wait.
+        for read_to_end in [false, true] {
+            let sizes = local_sizes(read_to_end, 0.001, Some(vec![0, 4, 8, 12]));
+            assert!(sizes.iter().any(|&size| size > SPLIT), "{sizes:?}");
+        }
     });
 }
 
 #[test]
 fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
+    let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     Python::initialize();
     Python::attach(|py| {
         // Each call is a round trip, so few of them, whatever the size.
