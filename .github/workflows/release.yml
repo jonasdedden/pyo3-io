@@ -1,0 +1,60 @@
+name: Release
+
+# Publishing a GitHub release tagged vX.Y.Z publishes version X.Y.Z to crates.io.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  crates-io:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to look up the CI result
+      id-token: write # for trusted publishing
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the tag
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$TAG" =~ ^v$number\.$number\.$number(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not vX.Y.Z or vX.Y.Z-pre.N"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not on main"
+            exit 1
+          fi
+      - name: Check that CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh run list --workflow ci.yml --commit "$(git rev-parse HEAD)" --status success --json databaseId --jq length)
+          if [[ "$passed" == 0 ]]; then
+            echo "::error::CI has not passed on this commit. Re-run this job once it has."
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set the version from the tag
+        run: |
+          sed -i "s/^version = \"0\.0\.0\"$/version = \"${TAG#v}\"/" Cargo.toml
+          cargo update --workspace
+          cargo metadata --locked --no-deps --format-version 1 |
+            jq -e --arg version "${TAG#v}" '.packages[0].version == $version'
+      # crates.io only accepts trusted publishing for a crate that already exists, so the first
+      # release needs an API token in the CARGO_REGISTRY_TOKEN secret.
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: env.HAS_TOKEN == 'false'
+      # --allow-dirty: the version was only just set.
+      - run: cargo publish --locked --allow-dirty
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
