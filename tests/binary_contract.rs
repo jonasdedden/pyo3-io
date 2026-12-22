@@ -252,9 +252,10 @@ fn recording_reader(py: Python<'_>, len: usize) -> (PyBinaryRead, Bound<'_, PyAn
 import time
 class Reader:
     def __init__(self, data):
-        self.data, self.sizes, self.round_trip = memoryview(data), [], 0
+        self.data, self.sizes = memoryview(data), []
+        self.round_trip = self.per_mib = 0
     def read(self, size):
-        time.sleep(self.round_trip)
+        time.sleep(self.round_trip + self.per_mib * min(size, len(self.data)) / 2**20)
         self.sizes.append(size)
         chunk, self.data = self.data[:size], self.data[size:]
         return bytes(chunk)
@@ -324,7 +325,7 @@ fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
         // Each call is a round trip, so few of them, whatever the size.
         for (len, calls) in [(1 << 20, 6), (4 << 20, 8), (32 << 20, 12)] {
             let (file, reader) = recording_reader(py, len);
-            reader.setattr("round_trip", 0.001).unwrap();
+            reader.setattr("round_trip", 0.01).unwrap();
             let mut out = Vec::new();
             assert_eq!(file.bind(py).read_to_end(&mut out).unwrap(), len);
             let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
@@ -338,6 +339,13 @@ fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
                 read = len.min(read + size);
             }
         }
+
+        // A slow link takes as long per byte whatever the size, so larger reads gain nothing.
+        let (file, reader) = recording_reader(py, 4 << 20);
+        reader.setattr("per_mib", 0.02).unwrap();
+        file.bind(py).read_to_end(&mut Vec::new()).unwrap();
+        let sizes = asked(&reader);
+        assert!(sizes.iter().all(|&size| size <= 512 << 10), "{sizes:?}");
 
         // A buffer sized for a small stream is filled by one read, then one more finds the end.
         let (file, reader) = recording_reader(py, 50_000);
