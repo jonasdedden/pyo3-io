@@ -109,12 +109,17 @@ fn snapshot<'py>(result: &Bound<'py, PyAny>, size: usize) -> io::Result<Bound<'p
 
 /// The smallest read [`read_to_end`](Read::read_to_end) makes, as std's default buffer.
 const MIN_BULK_READ: usize = 8 * 1024;
-/// Reads from a [local](is_local) source stop growing here, keeping each `bytes` Python allocates
-/// below glibc's 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
+/// Reads from a fast source stop growing here, keeping each `bytes` Python allocates below glibc's
+/// 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
 const MAX_LOCAL_READ: usize = 64 * 1024;
 /// A 64 KiB read takes a fast source some 10 µs. From this long on, assume a round trip per call,
 /// so that asking for more at once pays for its page faults.
 const ROUND_TRIP: Duration = Duration::from_micros(100);
+/// How many reads in a row have to take a [`ROUND_TRIP`] for a [local](is_local) source to count as
+/// slow. A file read releases the GIL, and while another thread runs Python code, getting it back
+/// takes some 5 ms, every time. A single slow read, though, is likely just the thread losing its
+/// core: that happens to about one in 3,000.
+const SLOW_LOCAL_READS: u32 = 2;
 /// Bulk reads that pay round trips double up to this. From there they stay at half of what has
 /// been read, still few calls without the memory of doubling, if that [pays](MIN_GAIN).
 const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
@@ -124,7 +129,7 @@ const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
 const MIN_GAIN: f64 = 4.0;
 
 /// Whether `obj` reads from memory or a plain file, directly or through a buffer or wrapper that
-/// exposes it as `raw`, so that a call costs next to nothing.
+/// exposes it as `raw`, so that a call costs next to nothing unless it has to wait for the GIL.
 fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     static FILE_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
@@ -133,6 +138,15 @@ fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     let source = raw.as_ref().unwrap_or(obj).get_type();
     Ok(source.is(BYTES_IO.import(py, "io", "BytesIO")?)
         || source.is(FILE_IO.import(py, "io", "FileIO")?))
+}
+
+/// The number of reads in a row that took a [`ROUND_TRIP`], after one that took `elapsed`.
+fn count_slow(slow_reads: u32, elapsed: Duration) -> u32 {
+    if elapsed >= ROUND_TRIP {
+        slow_reads + 1
+    } else {
+        0
+    }
 }
 
 impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
@@ -147,18 +161,27 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         Ok(len)
     }
 
-    /// Std's contract, but asking a source that is not local for all of `buf` at once.
+    /// Std's contract, but asking for all of `buf` at once unless the source is local and fast.
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        let mut size = buf.len().max(1);
+        let mut size = buf.len();
         if size > MAX_LOCAL_READ && is_local(self.as_py_object())? {
             size = MAX_LOCAL_READ;
         }
-        for part in buf.chunks_mut(size) {
+        let mut slow_reads = 0;
+        let mut rest = buf;
+        while !rest.is_empty() {
+            let (part, tail) = rest.split_at_mut(size.min(rest.len()));
+            rest = tail;
+            let asked = Instant::now();
             if part.len() >= self.min_readinto {
                 part.copy_from_slice(self.read_bytes_exact(part.len())?.as_bytes());
             } else {
                 // `Take` keeps std's `read_exact`, which loops over `read`.
                 self.take(part.len() as u64).read_exact(part)?;
+            }
+            slow_reads = count_slow(slow_reads, asked.elapsed());
+            if slow_reads == SLOW_LOCAL_READS {
+                size = usize::MAX;
             }
         }
         Ok(())
@@ -174,7 +197,8 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             reserved => reserved.clamp(MIN_BULK_READ, MAX_LOCAL_READ),
         };
         let started = Instant::now();
-        // The time per byte up to the first read that took a round trip.
+        let mut slow_reads = 0;
+        // The time per byte until reads turned out to take a round trip.
         let mut first_pace = None;
         loop {
             let asked = Instant::now();
@@ -188,8 +212,13 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             let elapsed = asked.elapsed();
             out.extend_from_slice(&bytes.as_bytes()[..len]);
             let read = out.len() - start;
-            if first_pace.is_none() && elapsed >= ROUND_TRIP && !is_local(self.as_py_object())? {
-                first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
+            if first_pace.is_none() {
+                slow_reads = count_slow(slow_reads, elapsed);
+                if slow_reads == SLOW_LOCAL_READS
+                    || (slow_reads > 0 && !is_local(self.as_py_object())?)
+                {
+                    first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
+                }
             }
             if len == size {
                 let pace = elapsed.as_secs_f64() / len as f64;
