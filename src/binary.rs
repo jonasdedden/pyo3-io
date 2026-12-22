@@ -115,12 +115,13 @@ const MAX_LOCAL_READ: usize = 64 * 1024;
 /// A 64 KiB read takes a fast source some 10 µs. From this long on, assume a round trip per call,
 /// so that asking for more at once pays for its page faults.
 const ROUND_TRIP: Duration = Duration::from_micros(100);
-/// Such reads double again only if the last doubling cut the time per byte to this. It does not over a
-/// slow link or from a decompressor, where larger reads only add page faults.
-const WORTH_DOUBLING: f64 = 0.75;
-/// Reads that have doubled up to this stay at half of what has been read: still few calls, without
-/// the memory of doubling.
+/// Bulk reads that pay round trips double up to this. From there they stay at half of what has
+/// been read, still few calls without the memory of doubling, if that [pays](MIN_GAIN).
 const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
+/// How many times less time per byte large reads have to take than the first ones, to grow beyond
+/// [`MAX_DOUBLED_READ`]. With round trips it is far more, but a slow link or a decompressor takes as
+/// long per byte however much is asked for, and growing would only add page faults.
+const MIN_GAIN: f64 = 4.0;
 
 /// Whether `obj` reads from memory or a plain file, directly or through a buffer or wrapper that
 /// exposes it as `raw`, so that a call costs next to nothing.
@@ -172,8 +173,9 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             0 => MAX_LOCAL_READ,
             reserved => reserved.clamp(MIN_BULK_READ, MAX_LOCAL_READ),
         };
-        // The time per byte of the read before they last grew.
-        let mut pace = f64::INFINITY;
+        let started = Instant::now();
+        // The time per byte up to the first read that took a round trip.
+        let mut first_pace = None;
         loop {
             let asked = Instant::now();
             let (bytes, len) = match self.read_chunk(size) {
@@ -185,21 +187,21 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             }
             let elapsed = asked.elapsed();
             out.extend_from_slice(&bytes.as_bytes()[..len]);
-            if len == size && size < MAX_LOCAL_READ {
-                size = (size * 2).min(MAX_LOCAL_READ);
-            } else if len == size {
-                let now = elapsed.as_secs_f64() / len as f64;
-                if elapsed >= ROUND_TRIP
-                    && (size >= MAX_DOUBLED_READ || now <= WORTH_DOUBLING * pace)
-                    && !is_local(self.as_py_object())?
-                {
-                    pace = now;
-                    size = (size * 2).min(MAX_DOUBLED_READ.max((out.len() - start) / 2));
-                }
+            let read = out.len() - start;
+            if first_pace.is_none() && elapsed >= ROUND_TRIP && !is_local(self.as_py_object())? {
+                first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
+            }
+            if len == size {
+                let pace = elapsed.as_secs_f64() / len as f64;
+                let max = match first_pace {
+                    None => MAX_LOCAL_READ,
+                    Some(first) if pace * MIN_GAIN < first => MAX_DOUBLED_READ.max(read / 2),
+                    Some(_) => MAX_DOUBLED_READ,
+                };
+                size = (size * 2).min(max);
             } else if size >= self.min_readinto {
                 // `readinto` zeroes all it asks for, and the next read likely only finds the end.
                 size = (len * 2).clamp(MIN_BULK_READ, size);
-                pace = f64::INFINITY;
             }
         }
     }
