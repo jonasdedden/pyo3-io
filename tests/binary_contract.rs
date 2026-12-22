@@ -349,6 +349,46 @@ fn large_reads_are_split_only_for_fast_local_sources() {
 }
 
 #[test]
+fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
+    let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
+    Python::initialize();
+    Python::attach(|py| {
+        const SPLIT: usize = 64 * 1024;
+        let slow_local = |len| {
+            let (file, reader) = recording_reader(py, len);
+            let raw = py.import("io").unwrap().call_method0("BytesIO").unwrap();
+            reader.setattr("raw", raw).unwrap();
+            reader.setattr("round_trip", 0.001).unwrap();
+            (file, reader)
+        };
+        let expected = [SPLIT, SPLIT, 2 * SPLIT, 2 * SPLIT];
+        let mut buf = vec![0; 2 * SPLIT];
+        let (file, reader) = slow_local(6 * SPLIT);
+        let mut file = file.into_bound(py);
+        for _ in 0..3 {
+            file.read_exact(&mut buf).unwrap();
+        }
+        assert_eq!(asked(&reader), expected);
+        // Detached too, where every call binds the file anew.
+        let (mut file, reader) = slow_local(6 * SPLIT);
+        for _ in 0..3 {
+            file.read_exact(&mut buf).unwrap();
+        }
+        assert_eq!(asked(&reader), expected);
+
+        // At most half of the buffer at once, or 64 MiB if that is more.
+        for (mib, max) in [(8, (8 << 20) - 2 * SPLIT), (160, 80 << 20)] {
+            let len = mib << 20;
+            let (file, reader) = slow_local(len);
+            file.into_bound(py).read_exact(&mut vec![0; len]).unwrap();
+            let sizes = asked(&reader);
+            assert_eq!(sizes[..3], [SPLIT, SPLIT, max]);
+            assert_eq!(sizes.len(), if max < 64 << 20 { 3 } else { 4 }, "{sizes:?}");
+        }
+    });
+}
+
+#[test]
 fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
     let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     Python::initialize();

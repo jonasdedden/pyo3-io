@@ -118,6 +118,10 @@ const ROUND_TRIP: Duration = Duration::from_micros(100);
 /// Bulk reads that pay round trips double up to this. From there they stay at half of what has
 /// been read, still few calls without the memory of doubling, if that [pays](MIN_GAIN).
 const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
+/// Once a local source turned out to be slow, `read_exact` asks for half of the buffer at once, but
+/// at least this much. Asking for all of it would hold a second copy of it in memory, and asking for
+/// less takes more waits, of 100 ms each while several threads are busy.
+const MIN_SLOW_READ: usize = 64 * 1024 * 1024;
 /// How many times less time per byte large reads have to take than the first ones, to grow beyond
 /// [`MAX_DOUBLED_READ`]. With round trips it is far more, but a slow link or a decompressor takes as
 /// long per byte however much is asked for, and growing would only add page faults.
@@ -141,23 +145,52 @@ fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// some 5 ms, every time. A single slow read, though, is likely just the thread losing its core:
 /// that happens to about one in 3,000. So it takes a second one before the fast reads in between
 /// have made up for the first. There can be many of those, as Python's buffer may answer several
-/// reads after each one that reaches the file.
-#[derive(Default)]
-struct SlowReads {
+/// reads after each one that reaches the file. Reads that touch fresh memory can also take barely
+/// longer than a [`ROUND_TRIP`] far more often, so the slow ones must have cost [`MIN_EXCESS`] too.
+///
+/// Kept with the file, so that `read_exact` does not have to find out again on every call.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SlowReads {
     count: u32,
     /// By how much the reads since the first slow one exceed a [`ROUND_TRIP`] each.
     excess: Duration,
 }
 
+/// How much time slow reads must have cost: far less than one wait for the GIL.
+const MIN_EXCESS: Duration = Duration::from_millis(1);
+/// Bounds [`SlowReads::excess`], so that a source counts as fast again after some 100 fast reads.
+const MAX_EXCESS: Duration = Duration::from_millis(10);
+
 impl SlowReads {
+    fn is_slow(self) -> bool {
+        self.count >= 2 && self.excess >= MIN_EXCESS
+    }
+
     /// Whether the source is slow, given that its last read took `elapsed`.
     fn is_slow_after(&mut self, elapsed: Duration) -> bool {
-        self.count += u32::from(elapsed >= ROUND_TRIP);
-        self.excess = (self.excess + elapsed).saturating_sub(ROUND_TRIP);
+        self.count = self.count.saturating_add(u32::from(elapsed >= ROUND_TRIP));
+        self.excess = (self.excess + elapsed)
+            .saturating_sub(ROUND_TRIP)
+            .min(MAX_EXCESS);
         if self.excess.is_zero() {
             self.count = 0;
         }
-        self.count >= 2
+        self.is_slow()
+    }
+}
+
+impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
+    BoundPyBinaryIO<'_, true, WRITE, SEEK, FILENO>
+{
+    /// Fills `buf`, asking for all that is missing at once.
+    #[inline]
+    fn fill(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        if buf.len() >= self.min_readinto {
+            buf.copy_from_slice(self.read_bytes_exact(buf.len())?.as_bytes());
+            return Ok(());
+        }
+        // `Take` keeps std's `read_exact`, which loops over `read`.
+        self.take(buf.len() as u64).read_exact(buf)
     }
 }
 
@@ -173,27 +206,24 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         Ok(len)
     }
 
-    /// Std's contract, but asking for all of `buf` at once unless the source is local and fast.
+    /// Std's contract, but asking a source that is not local for all of `buf` at once.
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        let mut size = buf.len();
-        if size > MAX_LOCAL_READ && is_local(self.as_py_object())? {
-            size = MAX_LOCAL_READ;
+        if buf.len() <= MAX_LOCAL_READ || !is_local(self.as_py_object())? {
+            return self.fill(buf);
         }
-        let mut slow_reads = SlowReads::default();
+        let max = buf.len().div_ceil(2).max(MIN_SLOW_READ);
         let mut rest = buf;
         while !rest.is_empty() {
+            let size = if self.slow_reads.is_slow() {
+                max
+            } else {
+                MAX_LOCAL_READ
+            };
             let (part, tail) = rest.split_at_mut(size.min(rest.len()));
             rest = tail;
             let asked = Instant::now();
-            if part.len() >= self.min_readinto {
-                part.copy_from_slice(self.read_bytes_exact(part.len())?.as_bytes());
-            } else {
-                // `Take` keeps std's `read_exact`, which loops over `read`.
-                self.take(part.len() as u64).read_exact(part)?;
-            }
-            if slow_reads.is_slow_after(asked.elapsed()) {
-                size = usize::MAX;
-            }
+            self.fill(part)?;
+            self.slow_reads.is_slow_after(asked.elapsed());
         }
         Ok(())
     }
@@ -314,7 +344,12 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        Python::attach(|py| self.bind(py).read_exact(buf))
+        Python::attach(|py| {
+            let mut file = self.bind(py);
+            let result = file.read_exact(buf);
+            self.slow_reads = file.slow_reads;
+            result
+        })
     }
 
     fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
@@ -369,6 +404,10 @@ mod tests {
         assert_eq!(slow_after([10, 300, 10, 10, 10, 300, 10, 10, 10]), None);
         let lost_core = [&[4000][..], &[10; 100]].concat();
         assert_eq!(slow_after(lost_core.repeat(10)), None);
+        // Fresh memory made reads barely slow.
+        assert_eq!(slow_after([190, 190, 10, 10, 10, 10].repeat(100)), None);
+        // A disk that is a bit slow on every read.
+        assert_eq!(slow_after([350; 10]), Some(3));
         // Waiting for the GIL on every read, or on those that Python's buffer cannot answer.
         assert_eq!(slow_after([5000, 5000]), Some(1));
         assert_eq!(slow_after([5000, 10, 5000]), Some(2));
@@ -377,5 +416,18 @@ mod tests {
         // However many fast reads came before.
         let late = [&[10; 10_000][..], &[5000, 10, 5000]].concat();
         assert_eq!(slow_after(late), Some(10_002));
+    }
+
+    #[test]
+    fn a_slow_source_counts_as_fast_again_after_enough_fast_reads() {
+        let mut slow_reads = SlowReads::default();
+        for _ in 0..1000 {
+            slow_reads.is_slow_after(Duration::from_millis(5));
+        }
+        assert!(slow_reads.is_slow());
+        for _ in 0..200 {
+            slow_reads.is_slow_after(Duration::from_micros(10));
+        }
+        assert!(!slow_reads.is_slow());
     }
 }
