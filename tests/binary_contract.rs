@@ -258,9 +258,11 @@ class Reader:
     def __init__(self, data):
         self.data, self.sizes = memoryview(data), []
         self.round_trip = self.per_mib = 0
+        self.fast_up_to = 0  # The largest size that takes no round trip.
         self.slow_reads = None  # The indices of the reads that take a round trip, if not all.
     def read(self, size):
-        if self.round_trip and (self.slow_reads is None or len(self.sizes) in self.slow_reads):
+        slow = self.slow_reads is None or len(self.sizes) in self.slow_reads
+        if self.round_trip and slow and size > self.fast_up_to:
             time.sleep(self.round_trip)
         # Not slept, as some systems stretch short sleeps to several times their length.
         done = time.perf_counter() + self.per_mib * min(size, len(self.data)) / 2**20
@@ -376,6 +378,20 @@ fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
         }
         assert_eq!(asked(&reader), expected);
 
+        // Once nothing waits any more, back to small reads, though large ones still take long.
+        let mut buf = vec![0; 4 * SPLIT];
+        let (file, reader) = slow_local(100 * buf.len());
+        let mut file = file.into_bound(py);
+        file.read_exact(&mut buf).unwrap();
+        assert_eq!(asked(&reader), [SPLIT, SPLIT, 2 * SPLIT]);
+        reader.setattr("round_trip", 0.05).unwrap();
+        reader.setattr("fast_up_to", SPLIT).unwrap();
+        let recovers = (0..90).any(|_| {
+            file.read_exact(&mut buf).unwrap();
+            asked(&reader).ends_with(&[SPLIT; 4])
+        });
+        assert!(recovers, "{:?}", asked(&reader));
+
         // At most half of the buffer at once, or 64 MiB if that is more.
         for (mib, max) in [(8, (8 << 20) - 2 * SPLIT), (160, 80 << 20)] {
             let len = mib << 20;
@@ -383,8 +399,44 @@ fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
             file.into_bound(py).read_exact(&mut vec![0; len]).unwrap();
             let sizes = asked(&reader);
             assert_eq!(sizes[..3], [SPLIT, SPLIT, max]);
-            assert_eq!(sizes.len(), if max < 64 << 20 { 3 } else { 4 }, "{sizes:?}");
+            // Few reads, though a large one can take long enough for a small one to be tried.
+            assert!(sizes.len() <= 6, "{sizes:?}");
+            assert!(sizes.iter().all(|&size| size <= max), "{sizes:?}");
         }
+    });
+}
+
+#[test]
+fn a_slow_pipe_is_always_read_in_small_pieces() {
+    let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
+    Python::initialize();
+    Python::attach(|py| {
+        // A pipe hands over at most 64 KiB per system call, however much is asked for.
+        let pipe = eval(
+            py,
+            r#"
+import io, os
+read, write = os.pipe()
+os.close(write)
+pipe = io.FileIO(read)
+"#,
+            "pipe",
+        );
+        let len = 1 << 20;
+        for read_to_end in [false, true] {
+            let (file, reader) = recording_reader(py, 2 * len);
+            reader.setattr("raw", &pipe).unwrap();
+            reader.setattr("round_trip", 0.001).unwrap();
+            let mut file = file.into_bound(py);
+            let mut buf = vec![0; len];
+            file.read_exact(&mut buf).unwrap();
+            if read_to_end {
+                file.read_to_end(&mut buf).unwrap();
+            }
+            let sizes = asked(&reader);
+            assert!(sizes.iter().all(|&size| size <= 64 * 1024), "{sizes:?}");
+        }
+        pipe.call_method0("close").unwrap();
     });
 }
 

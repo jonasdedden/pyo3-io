@@ -133,10 +133,22 @@ fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     static FILE_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     let py = obj.py();
-    let raw = obj.getattr_opt(intern!(py, "raw")).ok().flatten();
-    let source = raw.as_ref().unwrap_or(obj).get_type();
+    let source = raw_source(obj).get_type();
     Ok(source.is(BYTES_IO.import(py, "io", "BytesIO")?)
         || source.is(FILE_IO.import(py, "io", "FileIO")?))
+}
+
+fn raw_source<'py>(obj: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
+    let raw = obj.getattr_opt(intern!(obj.py(), "raw")).ok().flatten();
+    raw.unwrap_or_else(|| obj.clone())
+}
+
+/// Whether a [local](is_local) source is a pipe or the like, which cannot seek. It hands over at
+/// most 64 KiB per system call, so larger reads save no waits, neither for the writer nor for the
+/// GIL, and only add page faults.
+fn is_pipe(obj: &Bound<'_, PyAny>) -> bool {
+    let seekable = raw_source(obj).call_method0(intern!(obj.py(), "seekable"));
+    seekable.is_ok_and(|seekable| seekable.extract::<bool>().is_ok_and(|seekable| !seekable))
 }
 
 /// Notices when reads from a [local](is_local) source keep taking a [`ROUND_TRIP`].
@@ -158,8 +170,11 @@ pub(crate) struct SlowReads {
 
 /// How much time slow reads must have cost: far less than one wait for the GIL.
 const MIN_EXCESS: Duration = Duration::from_millis(1);
-/// Bounds [`SlowReads::excess`], so that a source counts as fast again after some 100 fast reads.
-const MAX_EXCESS: Duration = Duration::from_millis(10);
+/// Bounds [`SlowReads::excess`] to what one wait costs while several threads are busy.
+const MAX_EXCESS: Duration = Duration::from_millis(100);
+/// Large reads use up [`SlowReads::excess`] by this fraction of their time, so that finding out
+/// whether small ones still wait adds about as much.
+const RETRY_SHARE: u32 = 16;
 
 impl SlowReads {
     fn is_slow(self) -> bool {
@@ -176,6 +191,13 @@ impl SlowReads {
             self.count = 0;
         }
         self.is_slow()
+    }
+
+    /// Accounts for a read of more than [`MAX_LOCAL_READ`], made because the source is slow. It
+    /// takes long whether or not it had to wait, so it only brings closer the next small read,
+    /// which tells: if that is slow, the source is slow again at once.
+    fn after_large_read(&mut self, elapsed: Duration) {
+        self.excess = self.excess.saturating_sub(elapsed / RETRY_SHARE);
     }
 }
 
@@ -221,9 +243,15 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             };
             let (part, tail) = rest.split_at_mut(size.min(rest.len()));
             rest = tail;
+            let is_large = part.len() > MAX_LOCAL_READ;
             let asked = Instant::now();
             self.fill(part)?;
-            self.slow_reads.is_slow_after(asked.elapsed());
+            if is_large {
+                self.slow_reads.after_large_read(asked.elapsed());
+            } else if self.slow_reads.is_slow_after(asked.elapsed()) && is_pipe(self.as_py_object())
+            {
+                self.slow_reads = SlowReads::default();
+            }
         }
         Ok(())
     }
@@ -254,7 +282,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             out.extend_from_slice(&bytes.as_bytes()[..len]);
             let read = out.len() - start;
             if first_pace.is_none()
-                && (slow_reads.is_slow_after(elapsed)
+                && ((slow_reads.is_slow_after(elapsed) && !is_pipe(self.as_py_object()))
                     || (elapsed >= ROUND_TRIP && !is_local(self.as_py_object())?))
             {
                 first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
@@ -419,15 +447,31 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_source_counts_as_fast_again_after_enough_fast_reads() {
+    fn a_slow_source_is_tried_again_after_enough_large_reads() {
+        let millis = Duration::from_millis;
         let mut slow_reads = SlowReads::default();
-        for _ in 0..1000 {
-            slow_reads.is_slow_after(Duration::from_millis(5));
+        // How many large reads of 10 ms each it takes until the next small one.
+        let large_reads = |slow_reads: &mut SlowReads| {
+            let mut count = 0;
+            while slow_reads.is_slow() {
+                slow_reads.after_large_read(millis(10));
+                count += 1;
+            }
+            count
+        };
+        slow_reads.is_slow_after(millis(5));
+        assert!(slow_reads.is_slow_after(millis(5)));
+        assert_eq!(large_reads(&mut slow_reads), 15);
+        // One small read that still waits is enough to go on, at about 6% of the time.
+        for _ in 0..10 {
+            assert!(slow_reads.is_slow_after(millis(5)));
+            assert!((7..=9).contains(&large_reads(&mut slow_reads)));
         }
-        assert!(slow_reads.is_slow());
-        for _ in 0..200 {
-            slow_reads.is_slow_after(Duration::from_micros(10));
+        // Fast ones are not, and soon make up for all the waiting.
+        for _ in 0..10 {
+            assert!(!slow_reads.is_slow_after(Duration::from_micros(10)));
         }
-        assert!(!slow_reads.is_slow());
+        assert!(!slow_reads.is_slow_after(millis(5)));
+        assert!(slow_reads.is_slow_after(millis(5)));
     }
 }
