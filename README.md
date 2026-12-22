@@ -191,4 +191,4 @@ Issues and pull requests are welcome. [pytests/README.md](https://github.com/jon
 
 ## License
 
-Licensed under either of [Apache License 2.0](https://github.com/jonasdedden/pyo3-io/blob/main/LICENSE-APACHE) or [MIT](https://github.com/jonasdedden/pyo3-io/blob/main/LICENSE-MIT), at your option. Contributions are dual-licensed the same way, without additional terms.
+Licensed under either of [Apache License 2.0](https://spdx.org/licenses/Apache-2.0.html) or [MIT](https://spdx.org/licenses/MIT.html), at your option. Contributions are dual-licensed the same way, without additional terms.
