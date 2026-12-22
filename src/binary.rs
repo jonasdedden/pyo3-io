@@ -148,7 +148,23 @@ fn raw_source<'py>(obj: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
 /// too. Reads then wait for whoever writes to it, and return what is there however much they ask for.
 /// A wrapper may refuse to seek in a file that could, so this asks the file itself.
 fn is_stream(obj: &Bound<'_, PyAny>) -> bool {
-    crate::io_answer(raw_source(obj).call_method0(intern!(obj.py(), "seekable"))) == Some(false)
+    let source = raw_source(obj);
+    crate::io_answer(source.call_method0(intern!(obj.py(), "seekable"))) == Some(false)
+        // On Windows, pipes claim that they can seek, at least up to Python 3.14.
+        || (cfg!(windows) && is_fifo(&source).unwrap_or(false))
+}
+
+/// Whether the file descriptor of `source` is a pipe. Fails if it has none.
+fn is_fifo(source: &Bound<'_, PyAny>) -> PyResult<bool> {
+    const S_IFMT: u32 = 0o170_000;
+    const S_IFIFO: u32 = 0o010_000;
+    let py = source.py();
+    let fd = source.call_method0(intern!(py, "fileno"))?;
+    let stat = py
+        .import(intern!(py, "os"))?
+        .call_method1(intern!(py, "fstat"), (fd,))?;
+    let mode: u32 = stat.getattr(intern!(py, "st_mode"))?.extract()?;
+    Ok(mode & S_IFMT == S_IFIFO)
 }
 
 /// Notices when reads from a [local](is_local) source have to wait for the GIL.
