@@ -139,42 +139,46 @@ fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
         || source.is(FILE_IO.import(py, "io", "FileIO")?))
 }
 
-/// Notices when reads from a [local](is_local) source keep taking a [`ROUND_TRIP`].
+/// Whether `obj` says that it cannot seek, like a pipe, which Python opens as a plain file too. Reads
+/// then wait for whoever writes to it, and return what is there however much they ask for.
+fn is_stream(obj: &Bound<'_, PyAny>) -> bool {
+    crate::io_answer(obj.call_method0(intern!(obj.py(), "seekable"))) == Some(false)
+}
+
+/// Notices when reads from a [local](is_local) source have to wait for the GIL.
 ///
 /// A file read releases the GIL, and while another thread runs Python code, getting it back takes
-/// some 5 ms, every time. A single slow read, though, is likely just the thread losing its core:
-/// that happens to about one in 3,000. So it takes a second one before the fast reads in between
-/// have made up for the first. There can be many of those, as Python's buffer may answer several
-/// reads after each one that reaches the file. Reads that touch fresh memory can also take barely
-/// longer than a [`ROUND_TRIP`] far more often, so the slow ones must have cost [`MIN_EXCESS`] too.
+/// some 5 ms, every time. Larger reads save such waits, but not those for a disk, which mostly take
+/// well below [`LONG_WAIT`], as the system reads ahead. Not every read has to wait, as Python's
+/// buffer may answer several after each one that reaches the file.
 ///
 /// Kept with the file, so that `read_exact` does not have to find out again on every call.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SlowReads {
-    count: u32,
-    /// By how much the reads since the first slow one exceed a [`ROUND_TRIP`] each.
-    excess: Duration,
+    /// The time that long reads took, less a [`ROUND_TRIP`] for each other read since.
+    waited: Duration,
 }
 
-/// How much time slow reads must have cost: far less than one wait for the GIL.
-const MIN_EXCESS: Duration = Duration::from_millis(1);
-/// Bounds [`SlowReads::excess`], so that a source counts as fast again after some 100 fast reads.
-const MAX_EXCESS: Duration = Duration::from_millis(10);
+/// Shorter reads do not count as waiting for the GIL.
+const LONG_WAIT: Duration = Duration::from_millis(1);
+/// A source is slow from this much waiting on: a bit less than a single wait for the GIL, as every
+/// further one costs as much again.
+const MIN_WAITED: Duration = Duration::from_millis(4);
+/// Bounds [`SlowReads::waited`], so that a source counts as fast again after some 60 other reads.
+const MAX_WAITED: Duration = Duration::from_millis(10);
 
 impl SlowReads {
     fn is_slow(self) -> bool {
-        self.count >= 2 && self.excess >= MIN_EXCESS
+        self.waited >= MIN_WAITED
     }
 
     /// Whether the source is slow, given that its last read took `elapsed`.
     fn is_slow_after(&mut self, elapsed: Duration) -> bool {
-        self.count = self.count.saturating_add(u32::from(elapsed >= ROUND_TRIP));
-        self.excess = (self.excess + elapsed)
-            .saturating_sub(ROUND_TRIP)
-            .min(MAX_EXCESS);
-        if self.excess.is_zero() {
-            self.count = 0;
-        }
+        self.waited = if elapsed >= LONG_WAIT {
+            (self.waited + elapsed).min(MAX_WAITED)
+        } else {
+            self.waited.saturating_sub(ROUND_TRIP)
+        };
         self.is_slow()
     }
 }
@@ -211,11 +215,15 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         if buf.len() <= MAX_LOCAL_READ || !is_local(self.as_py_object())? {
             return self.fill(buf);
         }
-        let max = buf.len().div_ceil(2).max(MIN_SLOW_READ);
+        let mut max = None;
+        let len = buf.len();
         let mut rest = buf;
         while !rest.is_empty() {
             let size = if self.slow_reads.is_slow() {
-                max
+                *max.get_or_insert_with(|| match is_stream(self.as_py_object()) {
+                    true => MAX_LOCAL_READ,
+                    false => len.div_ceil(2).max(MIN_SLOW_READ),
+                })
             } else {
                 MAX_LOCAL_READ
             };
@@ -254,7 +262,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             out.extend_from_slice(&bytes.as_bytes()[..len]);
             let read = out.len() - start;
             if first_pace.is_none()
-                && (slow_reads.is_slow_after(elapsed)
+                && ((slow_reads.is_slow_after(elapsed) && !is_stream(self.as_py_object()))
                     || (elapsed >= ROUND_TRIP && !is_local(self.as_py_object())?))
             {
                 first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
@@ -398,24 +406,21 @@ mod tests {
     }
 
     #[test]
-    fn a_local_source_is_slow_once_slow_reads_outweigh_the_fast_ones() {
+    fn a_local_source_is_slow_once_reads_waited_for_the_gil() {
         assert_eq!(slow_after([10; 1000]), None);
-        // The thread lost its core now and then.
-        assert_eq!(slow_after([10, 300, 10, 10, 10, 300, 10, 10, 10]), None);
-        let lost_core = [&[4000][..], &[10; 100]].concat();
-        assert_eq!(slow_after(lost_core.repeat(10)), None);
-        // Fresh memory made reads barely slow.
-        assert_eq!(slow_after([190, 190, 10, 10, 10, 10].repeat(100)), None);
-        // A disk that is a bit slow on every read.
-        assert_eq!(slow_after([350; 10]), Some(3));
-        // Waiting for the GIL on every read, or on those that Python's buffer cannot answer.
-        assert_eq!(slow_after([5000, 5000]), Some(1));
-        assert_eq!(slow_after([5000, 10, 5000]), Some(2));
-        let buffered = [&[5000][..], &[10; 15]].concat();
-        assert_eq!(slow_after(buffered.repeat(2)), Some(16));
-        // However many fast reads came before.
-        let late = [&[10; 10_000][..], &[5000, 10, 5000]].concat();
-        assert_eq!(slow_after(late), Some(10_002));
+        // Waiting for a disk, or for fresh memory.
+        assert_eq!(slow_after([160, 400, 10, 900].repeat(1000)), None);
+        let seldom_long = [&[2000][..], &[10; 30]].concat();
+        assert_eq!(slow_after(seldom_long.repeat(10)), None);
+        // Waiting for the GIL, also after many fast reads.
+        assert_eq!(slow_after([5000]), Some(0));
+        assert_eq!(
+            slow_after([&[10; 10_000][..], &[5000]].concat()),
+            Some(10_000)
+        );
+        // Shorter waits add up, also with reads in between that Python's buffer answers.
+        assert_eq!(slow_after([1100; 10]), Some(3));
+        assert_eq!(slow_after([1500, 10].repeat(10)), Some(4));
     }
 
     #[test]
