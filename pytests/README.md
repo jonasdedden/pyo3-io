@@ -24,7 +24,12 @@ python3 pytests/bench.py --ranges --memory --size 16777216 --repeats 9
 
 ## The README's plots
 
-The plots read from an object whose `read` sleeps for 10 ms and then copies from memory. Every sample is a fresh process, and each figure is the median of five. The plotted numbers come from a 4-core Linux virtual machine with CPython 3.13.18, measured 2026-12-22.
+```sh
+python3 pytests/frontier.py        # measure, about a minute; writes frontier.json
+python3 pytests/render_assets.py   # redraw everything in assets/
+```
+
+`frontier.py` reads from an object whose `read` sleeps for 10 ms and then copies from memory. Every sample is a fresh process, and each figure is the median of five. The plotted numbers come from a 4-core Linux virtual machine with CPython 3.13.18, measured 2026-12-22.
 
 `read_to_end` on that source:
 
@@ -91,7 +96,7 @@ Bulk `read_to_end` is faster because it appends each returned `bytes` rather tha
 
 These tables predate the current `read_to_end` sizing, which starts at 64 KiB instead of 8 KiB.
 
-Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB, or 256 KiB for `read_exact`: page faults on larger allocations cost more than the extra calls. `read_exact` uses the larger size as threads that read files at the same time wait for each other's GIL with every call. That ends once reads of 1 ms or more add up to 4 ms, as a single one does while another thread runs Python code: a file read releases the GIL and then waits some 5 ms to get it back. Shorter waits, as for a disk, do not count, and neither do waits for whoever writes to a pipe, as larger reads would save neither. `read_exact` then asks for half of its buffer at once, or for 64 MiB if that is more, and does so in later calls too. Every now and then it tries 256 KiB again, taking about 6% of the time, and goes back to that once it is fast. `read_to_end` grows its reads as below. For any other source, `read_exact` asks for everything at once. `read_to_end` stays at 64 KiB until a call takes 100 µs or more, which looks like a round trip. From then on it doubles its reads up to 4 MiB. Later it asks for half of what it has already read, if its large reads take less than a quarter of the time per byte of its first ones. Over a slow link or from a decompressor they do not, and it stays at 4 MiB.
+Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB: page faults on larger allocations cost more than the extra calls. For any other source, `read_exact` asks for everything at once. `read_to_end` stays at 64 KiB until a call takes 100 µs or more, which looks like a round trip. From then on it doubles its reads up to 4 MiB, and later asks for half of what it has already read.
 
 Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytests/bench.py --memory --size 16777216`, one fresh process per case). Growth is the peak minus the high-water mark before the read, so it includes the 16 MiB result itself:
 
@@ -138,10 +143,10 @@ near 4 KiB. The 16 MiB results below come from the same session as the table abo
 | `read_exact` via `pyo3-file` | 25,413 µs | +32.2 MiB |
 | `read_exact` via `pyo3-filelike` | 25,460 µs | +32.1 MiB |
 
-`bench.py` also reads this source through every adapter (`readinto-only read …` rows). In a later
-session on a Linux virtual machine with CPython 3.13.18, a 1 MiB `read_to_end` took 94 µs, compared
-with 175 µs via either other crate. In an earlier session, with 64 B, 4 KiB and 64 KiB buffers,
-this crate was within 5% of `pyo3-file`, and `pyo3-filelike` was up to 1.15× slower.
+`bench.py` also reads this source through every adapter (`readinto-only read …` rows). On the
+machine of the README's plots, a 1 MiB `read_to_end` took 94 µs, compared with 175 µs via either
+other crate. In an earlier session, with 64 B, 4 KiB and 64 KiB buffers, this crate was within 5%
+of `pyo3-file`, and `pyo3-filelike` was up to 1.15× slower.
 
 `read_exact` still copies once into its zeroed `Vec`. Rust memory is never handed to Python:
 a `readinto` could keep a view of it after the call returns.

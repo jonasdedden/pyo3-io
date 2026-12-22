@@ -109,130 +109,26 @@ fn snapshot<'py>(result: &Bound<'py, PyAny>, size: usize) -> io::Result<Bound<'p
 
 /// The smallest read [`read_to_end`](Read::read_to_end) makes, as std's default buffer.
 const MIN_BULK_READ: usize = 8 * 1024;
-/// Reads from a fast source stop growing here, keeping each `bytes` Python allocates below glibc's
-/// 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
+/// Reads from a [local](is_local) source stop growing here, keeping each `bytes` Python allocates
+/// below glibc's 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
 const MAX_LOCAL_READ: usize = 64 * 1024;
-/// The pieces in which `read_exact` reads a fast [local](is_local) source. Larger than
-/// [`MAX_LOCAL_READ`], as threads that read files at the same time wait for each other's GIL with
-/// every call. All pieces have the same size, so the allocator can reuse the memory of the last one.
-const LOCAL_PIECE: usize = 256 * 1024;
 /// A 64 KiB read takes a fast source some 10 µs. From this long on, assume a round trip per call,
 /// so that asking for more at once pays for its page faults.
 const ROUND_TRIP: Duration = Duration::from_micros(100);
 /// Bulk reads that pay round trips double up to this. From there they stay at half of what has
-/// been read, still few calls without the memory of doubling, if that [pays](MIN_GAIN).
+/// been read: still few calls, without the memory of doubling.
 const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
-/// Once a local source turned out to be slow, `read_exact` asks for half of the buffer at once, but
-/// at least this much. Asking for all of it would hold a second copy of it in memory, and asking for
-/// less takes more waits, of 100 ms each while several threads are busy.
-const MIN_SLOW_READ: usize = 64 * 1024 * 1024;
-/// How many times less time per byte large reads have to take than the first ones, to grow beyond
-/// [`MAX_DOUBLED_READ`]. With round trips it is far more, but a slow link or a decompressor takes as
-/// long per byte however much is asked for, and growing would only add page faults.
-const MIN_GAIN: f64 = 4.0;
 
 /// Whether `obj` reads from memory or a plain file, directly or through a buffer or wrapper that
-/// exposes it as `raw`, so that a call costs next to nothing unless it has to wait for the GIL.
+/// exposes it as `raw`, so that a call costs next to nothing.
 fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     static FILE_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     let py = obj.py();
-    let source = raw_source(obj).get_type();
+    let raw = obj.getattr_opt(intern!(py, "raw")).ok().flatten();
+    let source = raw.as_ref().unwrap_or(obj).get_type();
     Ok(source.is(BYTES_IO.import(py, "io", "BytesIO")?)
         || source.is(FILE_IO.import(py, "io", "FileIO")?))
-}
-
-/// What `obj` exposes as `raw`, or else `obj` itself.
-fn raw_source<'py>(obj: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
-    let raw = obj.getattr_opt(intern!(obj.py(), "raw")).ok().flatten();
-    raw.unwrap_or_else(|| obj.clone())
-}
-
-/// Whether a [local](is_local) source cannot seek, like a pipe, which Python opens as a plain file
-/// too. Reads then wait for whoever writes to it, and return what is there however much they ask for.
-/// A wrapper may refuse to seek in a file that could, so this asks the file itself.
-fn is_stream(obj: &Bound<'_, PyAny>) -> bool {
-    let source = raw_source(obj);
-    crate::io_answer(source.call_method0(intern!(obj.py(), "seekable"))) == Some(false)
-        // On Windows, pipes claim that they can seek, at least up to Python 3.14.
-        || (cfg!(windows) && is_fifo(&source).unwrap_or(false))
-}
-
-/// Whether the file descriptor of `source` is a pipe. Fails if it has none.
-fn is_fifo(source: &Bound<'_, PyAny>) -> PyResult<bool> {
-    const S_IFMT: u32 = 0o170_000;
-    const S_IFIFO: u32 = 0o010_000;
-    let py = source.py();
-    let fd = source.call_method0(intern!(py, "fileno"))?;
-    let stat = py
-        .import(intern!(py, "os"))?
-        .call_method1(intern!(py, "fstat"), (fd,))?;
-    let mode: u32 = stat.getattr(intern!(py, "st_mode"))?.extract()?;
-    Ok(mode & S_IFMT == S_IFIFO)
-}
-
-/// Notices when reads from a [local](is_local) source have to wait for the GIL.
-///
-/// A file read releases the GIL, and while another thread runs Python code, getting it back takes
-/// some 5 ms, every time. Larger reads save such waits, but not those for a disk, which mostly take
-/// well below [`LONG_WAIT`], as the system reads ahead. Not every read has to wait, as Python's
-/// buffer may answer several after each one that reaches the file.
-///
-/// Kept with the file, so that `read_exact` does not have to find out again on every call.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct SlowReads {
-    /// The time that long reads took, less a [`ROUND_TRIP`] for each other read since, and less
-    /// what [large reads](Self::after_large_read) used up.
-    waited: Duration,
-}
-
-/// Shorter reads do not count as waiting for the GIL.
-const LONG_WAIT: Duration = Duration::from_millis(1);
-/// A source is slow from this much waiting on: a bit less than a single wait for the GIL, as every
-/// further one costs as much again.
-const MIN_WAITED: Duration = Duration::from_millis(4);
-/// Bounds [`SlowReads::waited`] to what one wait costs while several threads are busy.
-const MAX_WAITED: Duration = Duration::from_millis(100);
-/// Large reads use up [`SlowReads::waited`] by this fraction of their time, so that finding out
-/// whether small ones still wait adds about as much.
-const RETRY_SHARE: u32 = 16;
-
-impl SlowReads {
-    fn is_slow(self) -> bool {
-        self.waited >= MIN_WAITED
-    }
-
-    /// Whether the source is slow, given that its last read took `elapsed`.
-    fn is_slow_after(&mut self, elapsed: Duration) -> bool {
-        self.waited = if elapsed >= LONG_WAIT {
-            (self.waited + elapsed).min(MAX_WAITED)
-        } else {
-            self.waited.saturating_sub(ROUND_TRIP)
-        };
-        self.is_slow()
-    }
-
-    /// Accounts for a read of more than [`LOCAL_PIECE`], made because the source is slow. It
-    /// takes long whether or not it had to wait, so it only brings closer the next small read,
-    /// which tells: if that is slow, the source is slow again at once.
-    fn after_large_read(&mut self, elapsed: Duration) {
-        self.waited = self.waited.saturating_sub(elapsed / RETRY_SHARE);
-    }
-}
-
-impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
-    BoundPyBinaryIO<'_, true, WRITE, SEEK, FILENO>
-{
-    /// Fills `buf`, asking for all that is missing at once.
-    #[inline]
-    fn fill(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() >= self.min_readinto {
-            buf.copy_from_slice(self.read_bytes_exact(buf.len())?.as_bytes());
-            return Ok(());
-        }
-        // `Take` keeps std's `read_exact`, which loops over `read`.
-        self.take(buf.len() as u64).read_exact(buf)
-    }
 }
 
 impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
@@ -249,30 +145,16 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
 
     /// Std's contract, but asking a source that is not local for all of `buf` at once.
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() <= LOCAL_PIECE || !is_local(self.as_py_object())? {
-            return self.fill(buf);
+        let mut size = buf.len().max(1);
+        if size > MAX_LOCAL_READ && is_local(self.as_py_object())? {
+            size = MAX_LOCAL_READ;
         }
-        let mut max = None;
-        let len = buf.len();
-        let mut rest = buf;
-        while !rest.is_empty() {
-            let size = if self.slow_reads.is_slow() {
-                *max.get_or_insert_with(|| match is_stream(self.as_py_object()) {
-                    true => LOCAL_PIECE,
-                    false => len.div_ceil(2).max(MIN_SLOW_READ),
-                })
+        for part in buf.chunks_mut(size) {
+            if part.len() >= self.min_readinto {
+                part.copy_from_slice(self.read_bytes_exact(part.len())?.as_bytes());
             } else {
-                LOCAL_PIECE
-            };
-            let (part, tail) = rest.split_at_mut(size.min(rest.len()));
-            rest = tail;
-            let is_large = part.len() > LOCAL_PIECE;
-            let asked = Instant::now();
-            self.fill(part)?;
-            if is_large {
-                self.slow_reads.after_large_read(asked.elapsed());
-            } else {
-                self.slow_reads.is_slow_after(asked.elapsed());
+                // `Take` keeps std's `read_exact`, which loops over `read`.
+                self.take(part.len() as u64).read_exact(part)?;
             }
         }
         Ok(())
@@ -287,10 +169,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             0 => MAX_LOCAL_READ,
             reserved => reserved.clamp(MIN_BULK_READ, MAX_LOCAL_READ),
         };
-        let started = Instant::now();
-        let mut slow_reads = SlowReads::default();
-        // The time per byte until reads turned out to take a round trip.
-        let mut first_pace = None;
+        let mut round_trips = false;
         loop {
             let asked = Instant::now();
             let (bytes, len) = match self.read_chunk(size) {
@@ -300,21 +179,15 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             if len == 0 {
                 return Ok(out.len() - start);
             }
-            let elapsed = asked.elapsed();
-            out.extend_from_slice(&bytes.as_bytes()[..len]);
-            let read = out.len() - start;
-            if first_pace.is_none()
-                && ((slow_reads.is_slow_after(elapsed) && !is_stream(self.as_py_object()))
-                    || (elapsed >= ROUND_TRIP && !is_local(self.as_py_object())?))
-            {
-                first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
+            if !round_trips && asked.elapsed() >= ROUND_TRIP {
+                round_trips = !is_local(self.as_py_object())?;
             }
+            out.extend_from_slice(&bytes.as_bytes()[..len]);
             if len == size {
-                let pace = elapsed.as_secs_f64() / len as f64;
-                let max = match first_pace {
-                    None => MAX_LOCAL_READ,
-                    Some(first) if pace * MIN_GAIN < first => MAX_DOUBLED_READ.max(read / 2),
-                    Some(_) => MAX_DOUBLED_READ,
+                let max = if round_trips {
+                    MAX_DOUBLED_READ.max((out.len() - start) / 2)
+                } else {
+                    MAX_LOCAL_READ
                 };
                 size = (size * 2).min(max);
             } else if size >= self.min_readinto {
@@ -394,12 +267,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        Python::attach(|py| {
-            let mut file = self.bind(py);
-            let result = file.read_exact(buf);
-            self.slow_reads = file.slow_reads;
-            result
-        })
+        Python::attach(|py| self.bind(py).read_exact(buf))
     }
 
     fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
@@ -432,63 +300,5 @@ impl<const READ: bool, const WRITE: bool, const FILENO: bool> Seek
 {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         Python::attach(|py| self.bind(py).seek(pos))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The index of the read after which a local source counts as slow.
-    fn slow_after(micros: impl IntoIterator<Item = u64>) -> Option<usize> {
-        let mut slow_reads = SlowReads::default();
-        micros
-            .into_iter()
-            .position(|read| slow_reads.is_slow_after(Duration::from_micros(read)))
-    }
-
-    #[test]
-    fn a_local_source_is_slow_once_reads_waited_for_the_gil() {
-        assert_eq!(slow_after([10; 1000]), None);
-        // Waiting for a disk, or for fresh memory.
-        assert_eq!(slow_after([160, 400, 10, 900].repeat(1000)), None);
-        let seldom_long = [&[2000][..], &[10; 30]].concat();
-        assert_eq!(slow_after(seldom_long.repeat(10)), None);
-        // Waiting for the GIL, also after many fast reads.
-        assert_eq!(slow_after([5000]), Some(0));
-        assert_eq!(
-            slow_after([&[10; 10_000][..], &[5000]].concat()),
-            Some(10_000)
-        );
-        // Shorter waits add up, also with reads in between that Python's buffer answers.
-        assert_eq!(slow_after([1100; 10]), Some(3));
-        assert_eq!(slow_after([1500, 10].repeat(10)), Some(4));
-    }
-
-    #[test]
-    fn a_slow_source_is_tried_again_after_enough_large_reads() {
-        let millis = Duration::from_millis;
-        let mut slow_reads = SlowReads::default();
-        // How many large reads of 10 ms each it takes until the next small one.
-        let large_reads = |slow_reads: &mut SlowReads| {
-            let mut count = 0;
-            while slow_reads.is_slow() {
-                slow_reads.after_large_read(millis(10));
-                count += 1;
-            }
-            count
-        };
-        assert!(slow_reads.is_slow_after(millis(5)));
-        assert_eq!(large_reads(&mut slow_reads), 2);
-        // One small read that still waits is enough to go on, at about 6% of the time.
-        for _ in 0..10 {
-            assert!(slow_reads.is_slow_after(millis(5)));
-            assert!((7..=9).contains(&large_reads(&mut slow_reads)));
-        }
-        // Fast ones are not, and soon make up for all the waiting.
-        for _ in 0..40 {
-            assert!(!slow_reads.is_slow_after(Duration::from_micros(10)));
-        }
-        assert_eq!(slow_reads.waited, Duration::ZERO);
     }
 }
