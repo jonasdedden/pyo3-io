@@ -178,7 +178,7 @@ class SupportsBinaryRead(Protocol):
 
 ## Contributing
 
-Issues and pull requests are welcome. [pytests/README.md](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md) explains how to run the tests and benchmarks and redraw the plots.
+Issues and pull requests are welcome. [pytests/README.md](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md) explains how to run the tests and benchmarks.
 
 ## License
 
