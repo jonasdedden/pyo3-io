@@ -97,6 +97,30 @@ class Panel(NamedTuple):
     labels: dict[int, str]
 
 
+def throughput(row: Row) -> float:
+    return row["size"] / MIB / row["wall_s"]
+
+
+def cpu_ms(row: Row) -> float:
+    return row["cpu_s"] * 1e3
+
+
+def cpu_ms_per_mib(row: Row) -> float:
+    return cpu_ms(row) / (row["size"] / MIB)
+
+
+def rss_mib(row: Row) -> float:
+    return row["rss_bytes"] / MIB
+
+
+def rss_multiple(row: Row) -> float:
+    return row["rss_bytes"] / row["size"]
+
+
+def calls(row: Row) -> float:
+    return row["calls"]
+
+
 BULK_AXIS = ((10, 30, 100, 300, 1000), (4, 1100))
 BULK_LABELS = {1: "below left", 4: "below", 16: "below", 64: "below", 256: "right"}
 STREAM_AXIS = ((100, 200, 400, 800), (60, 1050))
@@ -110,7 +134,7 @@ PLOTS: dict[str, tuple[str, dict[str, str], str, tuple[Panel, ...]]] = {
             Panel(
                 "CPU",
                 "ms per MiB read",
-                lambda row: row["cpu_s"] * 1e3 / (row["size"] / MIB),
+                cpu_ms_per_mib,
                 (0, 1, 2, 3, 4, 5),
                 *BULK_AXIS,
                 BULK_LABELS,
@@ -118,7 +142,7 @@ PLOTS: dict[str, tuple[str, dict[str, str], str, tuple[Panel, ...]]] = {
             Panel(
                 "Peak RAM",
                 "multiple of the file size",
-                lambda row: row["rss_bytes"] / row["size"],
+                rss_multiple,
                 (0, 1, 2, 3, 4),
                 *BULK_AXIS,
                 BULK_LABELS,
@@ -126,7 +150,7 @@ PLOTS: dict[str, tuple[str, dict[str, str], str, tuple[Panel, ...]]] = {
             Panel(
                 "Python calls",
                 "read() calls per file",
-                lambda row: row["calls"],
+                calls,
                 (0, 10, 20, 30),
                 *BULK_AXIS,
                 BULK_LABELS,
@@ -145,7 +169,7 @@ PLOTS: dict[str, tuple[str, dict[str, str], str, tuple[Panel, ...]]] = {
             Panel(
                 "Peak RAM",
                 "MiB",
-                lambda row: row["rss_bytes"] / MIB,
+                rss_mib,
                 (0, 10, 20, 30, 40),
                 *STREAM_AXIS,
                 {1: "left", 4: "below", 8: "below", 16: "below"},
@@ -153,7 +177,7 @@ PLOTS: dict[str, tuple[str, dict[str, str], str, tuple[Panel, ...]]] = {
             Panel(
                 "CPU",
                 "ms for the whole 64 MiB file",
-                lambda row: row["cpu_s"] * 1e3,
+                cpu_ms,
                 (0, 10, 20, 30, 40, 50),
                 *STREAM_AXIS,
                 dict.fromkeys((1, 2, 4, 8, 16), "below"),
@@ -169,10 +193,6 @@ PLACES = {
     "below left": (-7, 14, "end"),
     "left": (-13, 4, "end"),
 }
-
-
-def throughput(row: Row) -> float:
-    return row["size"] / MIB / row["wall_s"]
 
 
 def draw_panel(
