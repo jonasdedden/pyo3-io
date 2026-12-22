@@ -134,6 +134,19 @@ fn std_reads_copy_out_of_readinto() {
 }
 
 #[test]
+fn read_to_end_does_not_zero_a_large_buffer_to_find_the_end() {
+    Python::initialize();
+    Python::attach(|py| {
+        let events = "[b'x' * 65536, b'x' * 131072, b'x' * 10000]";
+        let obj = reader(py, "RawIOBase", events, "import time; time.sleep(0.001)");
+        let mut file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
+        let mut out = Vec::new();
+        assert_eq!(file.read_to_end(&mut out).unwrap(), 206_608);
+        assert_eq!(sizes(&obj), [65536, 131_072, 262_144, 20000]);
+    });
+}
+
+#[test]
 fn readinto_results_are_validated() {
     Python::initialize();
     Python::attach(|py| {
