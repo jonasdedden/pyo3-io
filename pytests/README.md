@@ -91,7 +91,7 @@ Bulk `read_to_end` is faster because it appends each returned `bytes` rather tha
 
 These tables predate the current `read_to_end` sizing, which starts at 64 KiB instead of 8 KiB.
 
-Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB: page faults on larger allocations cost more than the extra calls. For any other source, `read_exact` asks for everything at once. `read_to_end` stays at 64 KiB until a call takes 100 µs or more, which looks like a round trip. From then on it doubles its reads up to 4 MiB, and later asks for half of what it has already read.
+Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB: page faults on larger allocations cost more than the extra calls. For any other source, `read_exact` asks for everything at once. `read_to_end` stays at 64 KiB until a call takes 100 µs or more, which looks like a round trip. From then on it doubles its reads up to 4 MiB. Later it asks for half of what it has already read, if its large reads take less than a quarter of the time per byte of its first ones. Over a slow link or from a decompressor they do not, and it stays at 4 MiB.
 
 Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytests/bench.py --memory --size 16777216`, one fresh process per case). Growth is the peak minus the high-water mark before the read, so it includes the 16 MiB result itself:
 

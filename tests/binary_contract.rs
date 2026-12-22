@@ -252,9 +252,14 @@ fn recording_reader(py: Python<'_>, len: usize) -> (PyBinaryRead, Bound<'_, PyAn
 import time
 class Reader:
     def __init__(self, data):
-        self.data, self.sizes, self.round_trip = memoryview(data), [], 0
+        self.data, self.sizes = memoryview(data), []
+        self.round_trip = self.per_mib = 0
     def read(self, size):
         time.sleep(self.round_trip)
+        # Not slept, as some systems stretch short sleeps to several times their length.
+        done = time.perf_counter() + self.per_mib * min(size, len(self.data)) / 2**20
+        while time.perf_counter() < done:
+            pass
         self.sizes.append(size)
         chunk, self.data = self.data[:size], self.data[size:]
         return bytes(chunk)
@@ -338,6 +343,13 @@ fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
                 read = len.min(read + size);
             }
         }
+
+        // A slow link takes as long per byte whatever the size, so larger reads gain nothing.
+        let (file, reader) = recording_reader(py, 16 << 20);
+        reader.setattr("per_mib", 0.02).unwrap();
+        file.bind(py).read_to_end(&mut Vec::new()).unwrap();
+        let sizes = asked(&reader);
+        assert!(sizes.iter().all(|&size| size <= 4 << 20), "{sizes:?}");
 
         // A buffer sized for a small stream is filled by one read, then one more finds the end.
         let (file, reader) = recording_reader(py, 50_000);

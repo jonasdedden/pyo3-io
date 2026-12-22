@@ -116,8 +116,12 @@ const MAX_LOCAL_READ: usize = 64 * 1024;
 /// so that asking for more at once pays for its page faults.
 const ROUND_TRIP: Duration = Duration::from_micros(100);
 /// Bulk reads that pay round trips double up to this. From there they stay at half of what has
-/// been read: still few calls, without the memory of doubling.
+/// been read, still few calls without the memory of doubling, if that [pays](MIN_GAIN).
 const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
+/// How many times less time per byte large reads have to take than the first ones, to grow beyond
+/// [`MAX_DOUBLED_READ`]. With round trips it is far more, but a slow link or a decompressor takes as
+/// long per byte however much is asked for, and growing would only add page faults.
+const MIN_GAIN: f64 = 4.0;
 
 /// Whether `obj` reads from memory or a plain file, directly or through a buffer or wrapper that
 /// exposes it as `raw`, so that a call costs next to nothing.
@@ -169,7 +173,9 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             0 => MAX_LOCAL_READ,
             reserved => reserved.clamp(MIN_BULK_READ, MAX_LOCAL_READ),
         };
-        let mut round_trips = false;
+        let started = Instant::now();
+        // The time per byte up to the first read that took a round trip.
+        let mut first_pace = None;
         loop {
             let asked = Instant::now();
             let (bytes, len) = match self.read_chunk(size) {
@@ -179,15 +185,18 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             if len == 0 {
                 return Ok(out.len() - start);
             }
-            if !round_trips && asked.elapsed() >= ROUND_TRIP {
-                round_trips = !is_local(self.as_py_object())?;
-            }
+            let elapsed = asked.elapsed();
             out.extend_from_slice(&bytes.as_bytes()[..len]);
+            let read = out.len() - start;
+            if first_pace.is_none() && elapsed >= ROUND_TRIP && !is_local(self.as_py_object())? {
+                first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
+            }
             if len == size {
-                let max = if round_trips {
-                    MAX_DOUBLED_READ.max((out.len() - start) / 2)
-                } else {
-                    MAX_LOCAL_READ
+                let pace = elapsed.as_secs_f64() / len as f64;
+                let max = match first_pace {
+                    None => MAX_LOCAL_READ,
+                    Some(first) if pace * MIN_GAIN < first => MAX_DOUBLED_READ.max(read / 2),
+                    Some(_) => MAX_DOUBLED_READ,
                 };
                 size = (size * 2).min(max);
             } else if size >= self.min_readinto {
