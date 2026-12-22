@@ -73,6 +73,8 @@ Median of three `python pytests/bench.py --repeats 9` runs, each figure itself t
 
 Bulk `read_to_end` is faster because it appends each returned `bytes` rather than zero-filling growing buffers. With 4 KiB or larger chunks, Python allocating and copying the payload dominates, so all adapters are within noise.
 
+Reads from a `BytesIO` or a plain file, including through a wrapper that exposes it as `raw`, stay at 64 KiB: page faults on larger allocations cost more than the extra calls. Any other source may pay a round trip per call, so `read_to_end` doubles its reads up to 4 MiB there and `read_exact` asks for everything at once.
+
 Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytests/bench.py --memory --size 16777216`, one fresh process per case). Growth is the peak minus the high-water mark before the read, so it includes the 16 MiB result itself:
 
 | Source | typed, bound | typed, detached | `pyo3-file` | `pyo3-filelike` |
@@ -82,23 +84,25 @@ Peak process memory growth for one binary `read_to_end` of 16 MiB (`python pytes
 
 ### Keeping a 16 MiB binary range
 
-`--ranges` compares two bound reads when Python supplies the full range in one call.
+`--ranges` compares two bound reads of one range. `read_bytes` asks for it in one call.
 `read_exact` fills a new zeroed `Vec`; `read_bytes` keeps Python's immutable result.
 Neither path scans the data. The benchmark checks the contents separately, outside timing.
 
 | Source | `read_exact` CPU | `read_bytes` CPU | `read_exact` peak RSS growth | `read_bytes` peak RSS growth |
 |---|---:|---:|---:|---:|
-| `BytesIO`, entire stream | 1,312 µs | 2.5 µs | +15.9 MiB | +0.0 MiB |
-| `BytesIO`, first 16 MiB of a longer stream | 6,426 µs | 1,124 µs | +31.7 MiB | +15.7 MiB |
-| Unbuffered temporary file, warm cache | 6,051 µs | 1,761 µs | +31.6 MiB | +15.9 MiB |
+| `BytesIO`, entire stream | 2,373 µs | 2.4 µs | +16.0 MiB | +0.1 MiB |
+| `BytesIO`, first 16 MiB of a longer stream | 2,311 µs | 2,277 µs | +16.1 MiB | +16.0 MiB |
+| Unbuffered temporary file, warm cache | 2,595 µs | 2,819 µs | +16.1 MiB | +16.0 MiB |
 
-`read_exact` through `pyo3-file` or `pyo3-filelike` costs the same as this crate's `read_exact`
-on these three sources, within 3% in CPU time and RSS. Neither crate can keep Python's `bytes`.
+`read_exact` through `pyo3-file` or `pyo3-filelike` makes one 16 MiB call: 18.6–20.0 ms and
++32 MiB on the last two sources, 2.0 ms and +16 MiB on the first, where CPython then shares the
+stream's own `bytes`. Neither crate can keep Python's `bytes`.
 
 CPython can reuse the backing `bytes` for a whole `BytesIO` read. For a slice or a raw file,
 Python still allocates the chunk; `read_bytes` avoids the second allocation and copy in Rust.
-These are process CPU times, not disk latency: median of nine ten-call means in a release build
-on Linux, Intel Core Ultra 7 258V, CPython 3.14.10. RSS growth is measured in a fresh process
+These are process CPU times, not disk latency: median of five ten-call means in a release build
+on a Linux virtual machine, CPython 3.14.6, measured 2026-12-22. That is a different machine from
+the tables above, so compare within this section only. RSS growth is measured in a fresh process
 per case with the input already in place.
 
 #### `readinto`-only readers
@@ -107,20 +111,19 @@ The `readinto-only` source is an `io.RawIOBase` subclass that implements only `r
 `os.readv` on an unbuffered temporary file. Its inherited `read` copies through a `bytearray`.
 From 8 KiB, the crate calls `readinto` on a fresh `bytes` instead. Below that, its exporter,
 `memoryview` and `release()` cost more than the copy they save: about 80 ns a call, with parity
-near 4 KiB. The 16 MiB results below were measured in a separate session with
-`bench.py --ranges --memory --size 16777216 --repeats 9`. CPU is absolute, so compare within the
-table only:
+near 4 KiB. The 16 MiB results below come from the same session as the table above:
 
 | `readinto-only`, one 16 MiB range | CPU | peak RSS growth |
 |---|---:|---:|
-| `read_bytes` | 1,440 µs | +15.8 MiB |
-| `read_exact` | 5,042 µs | +31.8 MiB |
-| `read_exact` via `pyo3-file` | 5,502 µs | +31.8 MiB |
-| `read_exact` via `pyo3-filelike` | 5,422 µs | +32.0 MiB |
+| `read_bytes` | 2,682 µs | +16.1 MiB |
+| `read_exact` | 18,884 µs | +32.2 MiB |
+| `read_exact` via `pyo3-file` | 25,413 µs | +32.2 MiB |
+| `read_exact` via `pyo3-filelike` | 25,460 µs | +32.1 MiB |
 
 `bench.py` also reads this source through every adapter (`readinto-only read …` rows). In the same
-session, a 1 MiB `read_to_end` took 78 µs, compared with 139 µs via `pyo3-file` and 141 µs via
-`pyo3-filelike`. With 64 B, 4 KiB and 64 KiB buffers, this crate was within 5% of
+session, a 1 MiB `read_to_end` took 1.4 ms, compared with 0.30 ms via `pyo3-file` and 0.25 ms via
+`pyo3-filelike`: this source is not known to be local, so the reads grow and each zeroes a fresh
+`bytes`. In an earlier session, with 64 B, 4 KiB and 64 KiB buffers, this crate was within 5% of
 `pyo3-file`, and `pyo3-filelike` was up to 1.15× slower.
 
 `read_exact` still copies once into its zeroed `Vec`. Rust memory is never handed to Python:

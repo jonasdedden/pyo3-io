@@ -3,7 +3,8 @@
 use crate::{readinto, BinaryPayload, BoundPyBinaryIO, Error, PyBinaryIO};
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyMemoryView};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBytes, PyMemoryView, PyType};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
@@ -107,9 +108,23 @@ fn snapshot<'py>(result: &Bound<'py, PyAny>, size: usize) -> io::Result<Bound<'p
 
 /// The first read size of [`read_to_end`](Read::read_to_end), as std's default buffer.
 const FIRST_BULK_READ: usize = 8 * 1024;
-/// Bulk reads grow no further than this, keeping each `bytes` Python allocates below glibc's
-/// 128 KiB mmap threshold. Growing unbounded made a 16 MiB `read_to_end` 2-4x slower.
-const MAX_BULK_READ: usize = 64 * 1024;
+/// Reads from a [local](is_local) source stop growing here, keeping each `bytes` Python allocates
+/// below glibc's 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
+const MAX_LOCAL_READ: usize = 64 * 1024;
+/// Any other source may pay a round trip per call, so its bulk reads grow up to this.
+const MAX_BULK_READ: usize = 4 * 1024 * 1024;
+
+/// Whether `obj` reads from memory or a plain file, directly or through a buffer or wrapper that
+/// exposes it as `raw`, so that a call costs next to nothing.
+fn is_local(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    static FILE_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let py = obj.py();
+    let raw = obj.getattr_opt(intern!(py, "raw")).ok().flatten();
+    let source = raw.as_ref().unwrap_or(obj).get_type();
+    Ok(source.is(BYTES_IO.import(py, "io", "BytesIO")?)
+        || source.is(FILE_IO.import(py, "io", "FileIO")?))
+}
 
 impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
     for BoundPyBinaryIO<'_, true, WRITE, SEEK, FILENO>
@@ -123,12 +138,29 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         Ok(len)
     }
 
+    /// Std's contract, but asking a source that is not local for all of `buf` at once.
+    fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        let mut size = buf.len().max(1);
+        if size > MAX_LOCAL_READ && is_local(self.as_py_object())? {
+            size = MAX_LOCAL_READ;
+        }
+        for part in buf.chunks_mut(size) {
+            if part.len() >= self.min_readinto {
+                part.copy_from_slice(self.read_bytes_exact(part.len())?.as_bytes());
+            } else {
+                // `Take` keeps std's `read_exact`, which loops over `read`.
+                self.take(part.len() as u64).read_exact(part)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Std's contract, but appending each `bytes` Python returns rather than zero-filling spare
     /// capacity to read into.
     fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
         let start = out.len();
         // Start from the capacity the caller reserved and double while reads fill up, as std does.
-        let mut size = (out.capacity() - start).clamp(FIRST_BULK_READ, MAX_BULK_READ);
+        let mut size = (out.capacity() - start).clamp(FIRST_BULK_READ, MAX_LOCAL_READ);
         loop {
             let (bytes, len) = match self.read_chunk(size) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -138,7 +170,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
                 return Ok(out.len() - start);
             }
             out.extend_from_slice(&bytes.as_bytes()[..len]);
-            if len == size {
+            if len == size && (size < MAX_LOCAL_READ || !is_local(self.as_py_object())?) {
                 size = (size * 2).min(MAX_BULK_READ);
             }
         }

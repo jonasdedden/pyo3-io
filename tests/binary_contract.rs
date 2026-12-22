@@ -281,6 +281,39 @@ fn read_bytes_makes_one_call_even_for_zero_short_reads_and_eof() {
 }
 
 #[test]
+fn large_reads_are_split_only_for_local_sources() {
+    Python::initialize();
+    Python::attach(|py| {
+        let len = 1 << 20;
+        let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
+        let mut buf = vec![0; len];
+
+        let (file, reader) = recording_reader(py, len);
+        file.bind(py).read_exact(&mut buf).unwrap();
+        assert_eq!(buf, expected);
+        assert_eq!(asked(&reader), [len]);
+
+        // A buffer over a file or `BytesIO` exposes it as `raw`.
+        for read_to_end in [false, true] {
+            let (file, reader) = recording_reader(py, len);
+            let raw = py.import("io").unwrap().call_method0("BytesIO").unwrap();
+            reader.setattr("raw", raw).unwrap();
+            let mut file = file.into_bound(py);
+            buf.clear();
+            if read_to_end {
+                file.read_to_end(&mut buf).unwrap();
+            } else {
+                buf.resize(len, 0);
+                file.read_exact(&mut buf).unwrap();
+            }
+            assert_eq!(buf, expected);
+            let sizes = asked(&reader);
+            assert!(sizes.iter().all(|&size| size <= 64 * 1024), "{sizes:?}");
+        }
+    });
+}
+
+#[test]
 fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
     Python::initialize();
     Python::attach(|py| {
@@ -290,9 +323,11 @@ fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
         assert_eq!(file.bind(py).read_to_end(&mut out).unwrap(), len);
         let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
         assert_eq!(out, expected);
+        // Each call may be a round trip, so few of them.
         let sizes = asked(&reader);
+        assert!(sizes.len() <= 11, "{sizes:?}");
         assert!(
-            sizes.iter().all(|&size| 0 < size && size <= 64 * 1024),
+            sizes.iter().all(|&size| 0 < size && size <= 4 << 20),
             "{sizes:?}"
         );
 

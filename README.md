@@ -74,7 +74,8 @@ the edges: text streams, wrong arguments, objects without a file descriptor.
 | Text: read a whole stream | ✅ | 1.8–2.2× slower | 2.3–2.5× slower |
 | Text: write | ✅ | 1.5–2.0× slower | — |
 | Fetch one 16 MiB range (`BytesIO` slice, raw file, `readinto`-only reader) | ✅ `read_bytes`: +16 MiB | `read_exact`: 3.4–5.6× slower, +32 MiB | `read_exact`: 3.4–5.5× slower, +32 MiB |
-| `read_to_end` from a `readinto`-only `RawIOBase` | ✅ | 1.8× slower | 1.8× slower |
+| `read_to_end`, 16 MiB from a remote source: calls, each a round trip (through a `BufferedReader`) | ✅ 14 (15) | 21 (13) | 21 (13) |
+| `read_to_end` from a fast source not known to be local (a `readinto`-only file) | 🐌 1.4 ms (larger reads, to save round trips) | ✅ 0.30 ms | ✅ 0.25 ms |
 | Constructing a wrapper | 🐌 0.16–0.18 µs (type and mode checks at creation) | ✅ 0.08 µs | ✅ 0.05–0.18 µs |
 
 The failure cases are pinned by tests that run the crates side by side
