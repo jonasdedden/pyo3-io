@@ -336,16 +336,46 @@ fn large_reads_are_split_only_for_fast_local_sources() {
             });
             assert!(stays_split, "{read_to_end}");
         }
-        // Slow reads, such as when each has to wait for the GIL, end the splitting.
-        let sizes = local_sizes(false, 0.001, None);
-        assert_eq!(sizes, [SPLIT, SPLIT, len - 2 * SPLIT]);
-        let sizes = local_sizes(true, 0.001, None);
-        assert_eq!(sizes[..4], [SPLIT, SPLIT, 2 * SPLIT, 4 * SPLIT]);
+        // A read as slow as one that has to wait for the GIL ends the splitting.
+        let sizes = local_sizes(false, 0.005, None);
+        assert_eq!(sizes, [SPLIT, len - SPLIT]);
+        let sizes = local_sizes(true, 0.005, None);
+        assert_eq!(sizes[..4], [SPLIT, 2 * SPLIT, 4 * SPLIT, 8 * SPLIT]);
         assert_eq!(sizes.len(), 6, "{sizes:?}");
-        // Also when Python's buffer answers most reads, and only some have to wait.
+        // So do several shorter waits, also when Python's buffer answers most reads.
         for read_to_end in [false, true] {
-            let sizes = local_sizes(read_to_end, 0.001, Some(vec![0, 4, 8, 12]));
+            let sizes = local_sizes(read_to_end, 0.002, Some(vec![0, 4, 8, 12]));
             assert!(sizes.iter().any(|&size| size > SPLIT), "{sizes:?}");
+        }
+    });
+}
+
+#[test]
+fn slow_reads_from_a_pipe_stay_split() {
+    let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
+    Python::initialize();
+    Python::attach(|py| {
+        // Python opens a pipe as a plain file, but its reads wait for the writer.
+        for read_to_end in [false, true] {
+            let len = 1 << 20;
+            let (file, reader) = recording_reader(py, len);
+            let io = py.import("io").unwrap();
+            let raw = io.call_method0("BytesIO").unwrap();
+            reader.setattr("raw", raw).unwrap();
+            let not_seekable = eval(py, "f = lambda: False", "f");
+            reader.setattr("seekable", not_seekable).unwrap();
+            reader.setattr("round_trip", 0.005).unwrap();
+            let mut file = file.into_bound(py);
+            let mut buf = Vec::new();
+            if read_to_end {
+                file.read_to_end(&mut buf).unwrap();
+            } else {
+                buf.resize(len, 0);
+                file.read_exact(&mut buf).unwrap();
+            }
+            assert_eq!(buf.len(), len);
+            let sizes = asked(&reader);
+            assert!(sizes.iter().all(|&size| size <= 64 * 1024), "{sizes:?}");
         }
     });
 }
@@ -360,7 +390,7 @@ fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
             let (file, reader) = recording_reader(py, len);
             let raw = py.import("io").unwrap().call_method0("BytesIO").unwrap();
             reader.setattr("raw", raw).unwrap();
-            reader.setattr("round_trip", 0.001).unwrap();
+            reader.setattr("round_trip", 0.005).unwrap();
             (file, reader)
         };
         let expected = [SPLIT, SPLIT, 2 * SPLIT, 2 * SPLIT];
@@ -383,7 +413,7 @@ fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
         let (file, reader) = slow_local(100 * buf.len());
         let mut file = file.into_bound(py);
         file.read_exact(&mut buf).unwrap();
-        assert_eq!(asked(&reader), [SPLIT, SPLIT, 2 * SPLIT]);
+        assert_eq!(asked(&reader), [SPLIT, 3 * SPLIT]);
         reader.setattr("round_trip", 0.05).unwrap();
         reader.setattr("fast_up_to", SPLIT).unwrap();
         let recovers = (0..90).any(|_| {
@@ -393,50 +423,16 @@ fn read_exact_remembers_a_slow_local_source_and_bounds_its_reads() {
         assert!(recovers, "{:?}", asked(&reader));
 
         // At most half of the buffer at once, or 64 MiB if that is more.
-        for (mib, max) in [(8, (8 << 20) - 2 * SPLIT), (160, 80 << 20)] {
+        for (mib, max) in [(8, (8 << 20) - SPLIT), (160, 80 << 20)] {
             let len = mib << 20;
             let (file, reader) = slow_local(len);
             file.into_bound(py).read_exact(&mut vec![0; len]).unwrap();
             let sizes = asked(&reader);
-            assert_eq!(sizes[..3], [SPLIT, SPLIT, max]);
+            assert_eq!(sizes[..2], [SPLIT, max]);
             // Few reads, though a large one can take long enough for a small one to be tried.
             assert!(sizes.len() <= 6, "{sizes:?}");
             assert!(sizes.iter().all(|&size| size <= max), "{sizes:?}");
         }
-    });
-}
-
-#[test]
-fn a_slow_pipe_is_always_read_in_small_pieces() {
-    let _alone = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
-    Python::initialize();
-    Python::attach(|py| {
-        // A pipe hands over at most 64 KiB per system call, however much is asked for.
-        let pipe = eval(
-            py,
-            r#"
-import io, os
-read, write = os.pipe()
-os.close(write)
-pipe = io.FileIO(read)
-"#,
-            "pipe",
-        );
-        let len = 1 << 20;
-        for read_to_end in [false, true] {
-            let (file, reader) = recording_reader(py, 2 * len);
-            reader.setattr("raw", &pipe).unwrap();
-            reader.setattr("round_trip", 0.001).unwrap();
-            let mut file = file.into_bound(py);
-            let mut buf = vec![0; len];
-            file.read_exact(&mut buf).unwrap();
-            if read_to_end {
-                file.read_to_end(&mut buf).unwrap();
-            }
-            let sizes = asked(&reader);
-            assert!(sizes.iter().all(|&size| size <= 64 * 1024), "{sizes:?}");
-        }
-        pipe.call_method0("close").unwrap();
     });
 }
 
@@ -448,7 +444,7 @@ fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
         // Each call is a round trip, so few of them, whatever the size.
         for (len, calls) in [(1 << 20, 6), (4 << 20, 8), (32 << 20, 12)] {
             let (file, reader) = recording_reader(py, len);
-            reader.setattr("round_trip", 0.001).unwrap();
+            reader.setattr("round_trip", 0.005).unwrap();
             let mut out = Vec::new();
             assert_eq!(file.bind(py).read_to_end(&mut out).unwrap(), len);
             let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
