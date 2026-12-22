@@ -24,12 +24,7 @@ python3 pytests/bench.py --ranges --memory --size 16777216 --repeats 9
 
 ## The README's plots
 
-```sh
-python3 pytests/frontier.py        # measure, about a minute; writes frontier.json, which git ignores
-python3 pytests/render_assets.py   # redraw assets/; without frontier.json, all but the plots
-```
-
-`frontier.py` reads from an object whose `read` sleeps for 10 ms and then copies from memory. Every sample is a fresh process, and each figure is the median of five. The plotted numbers come from a 4-core Linux virtual machine with CPython 3.13.18, measured 2026-12-22.
+The plots read from an object whose `read` sleeps for 10 ms and then copies from memory. Every sample is a fresh process, and each figure is the median of five. The plotted numbers come from a 4-core Linux virtual machine with CPython 3.13.18, measured 2026-12-22.
 
 `read_to_end` on that source:
 
