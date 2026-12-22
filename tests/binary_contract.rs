@@ -370,15 +370,19 @@ pipe = io.FileIO(read)
             "pipe",
         );
         let file = py.import("io").unwrap().call_method0("BytesIO").unwrap();
-        for (raw, stays_split) in [(&pipe, true), (&file, false)] {
-            for (read_to_end, piece) in [(false, EXACT_PIECE), (true, TO_END_PIECE)] {
+        for (raw, round_trip, stays_split) in [
+            (&pipe, 0.0, true),
+            (&pipe, 0.005, true),
+            (&file, 0.005, false),
+        ] {
+            for read_to_end in [false, true] {
                 let len = 1 << 20;
                 let (file, reader) = recording_reader(py, len);
                 reader.setattr("raw", raw).unwrap();
                 // Only what is underneath tells whether it is a pipe.
                 let not_seekable = eval(py, "f = lambda: False", "f");
                 reader.setattr("seekable", not_seekable).unwrap();
-                reader.setattr("round_trip", 0.005).unwrap();
+                reader.setattr("round_trip", round_trip).unwrap();
                 let mut file = file.into_bound(py);
                 let mut buf = Vec::new();
                 if read_to_end {
@@ -389,7 +393,7 @@ pipe = io.FileIO(read)
                 }
                 assert_eq!(buf.len(), len);
                 let sizes = asked(&reader);
-                let split = sizes.iter().all(|&size| size <= piece);
+                let split = sizes.iter().all(|&size| size <= 64 * 1024);
                 assert_eq!(split, stays_split, "{sizes:?}");
             }
         }

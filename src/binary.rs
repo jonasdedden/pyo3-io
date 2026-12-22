@@ -112,7 +112,7 @@ const MIN_BULK_READ: usize = 8 * 1024;
 /// Reads from a fast source stop growing here, keeping each `bytes` Python allocates below glibc's
 /// 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
 const MAX_LOCAL_READ: usize = 64 * 1024;
-/// The pieces in which `read_exact` reads a fast [local](is_local) source. Larger than
+/// The pieces in which `read_exact` reads a fast [local](is_local) file. Larger than
 /// [`MAX_LOCAL_READ`], as threads that read files at the same time wait for each other's GIL with
 /// every call. All pieces have the same size, so the allocator can reuse the memory of the last one.
 const LOCAL_PIECE: usize = 256 * 1024;
@@ -249,18 +249,22 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
 
     /// Std's contract, but asking a source that is not local for all of `buf` at once.
     fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() <= LOCAL_PIECE || !is_local(self.as_py_object())? {
+        if buf.len() <= MAX_LOCAL_READ || !is_local(self.as_py_object())? {
             return self.fill(buf);
         }
-        let mut max = None;
-        let len = buf.len();
+        if is_stream(self.as_py_object()) {
+            return buf
+                .chunks_mut(MAX_LOCAL_READ)
+                .try_for_each(|part| self.fill(part));
+        }
+        if buf.len() <= LOCAL_PIECE {
+            return self.fill(buf);
+        }
+        let max = buf.len().div_ceil(2).max(MIN_SLOW_READ);
         let mut rest = buf;
         while !rest.is_empty() {
             let size = if self.slow_reads.is_slow() {
-                *max.get_or_insert_with(|| match is_stream(self.as_py_object()) {
-                    true => LOCAL_PIECE,
-                    false => len.div_ceil(2).max(MIN_SLOW_READ),
-                })
+                max
             } else {
                 LOCAL_PIECE
             };
