@@ -12,7 +12,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e" alt="License: MIT or Apache-2.0"></a>
 </p>
 
-Take a Python file object as a `#[pyfunction]` argument and use it like any Rust reader or writer. The type says whether you want bytes or text and what you will do with it. Python callers who pass the wrong thing get a clear `TypeError` before your code runs.
+Take a Python file object as a `#[pyfunction]` argument and use it like any Rust reader or writer. The argument's type declares whether the file holds bytes or text, and which operations it must support: reading, writing, seeking or access to its file descriptor. The object is checked against that type during argument conversion, so a mismatch raises a `TypeError` before the function body runs.
 
 ```toml
 [dependencies]
