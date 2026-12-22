@@ -99,6 +99,8 @@ pub struct PyIO<P, const READ: bool, const WRITE: bool, const SEEK: bool, const 
     /// The smallest binary read made through `readinto` rather than `read`, decided once at
     /// construction; see `readinto.rs`.
     min_readinto: usize,
+    /// Only used by binary reads.
+    slow_reads: binary::SlowReads,
     // `fn() -> P` rather than `P` so the auto traits and variance come from `Py<PyAny>` alone
     payload: PhantomData<fn() -> P>,
 }
@@ -127,6 +129,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
         Python::attach(|py| Self {
             obj: self.obj.clone_ref(py),
             min_readinto: self.min_readinto,
+            slow_reads: self.slow_reads,
             payload: PhantomData,
         })
     }
@@ -169,6 +172,7 @@ where
             } else {
                 usize::MAX
             },
+            slow_reads: binary::SlowReads::default(),
             obj: obj.unbind(),
             payload: PhantomData,
         })
@@ -273,6 +277,7 @@ where
         BoundPyIO {
             obj: self.obj.bind(py).clone(),
             min_readinto: self.min_readinto,
+            slow_reads: self.slow_reads,
             payload: PhantomData,
         }
     }
@@ -282,6 +287,7 @@ where
         BoundPyIO {
             obj: self.obj.into_bound(py),
             min_readinto: self.min_readinto,
+            slow_reads: self.slow_reads,
             payload: PhantomData,
         }
     }
@@ -334,6 +340,7 @@ pub struct BoundPyIO<
 > {
     obj: Bound<'py, PyAny>,
     min_readinto: usize,
+    slow_reads: binary::SlowReads,
     payload: PhantomData<fn() -> P>,
 }
 
@@ -357,6 +364,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
         Self {
             obj: self.obj.clone(),
             min_readinto: self.min_readinto,
+            slow_reads: self.slow_reads,
             payload: PhantomData,
         }
     }
@@ -377,6 +385,7 @@ where
         PyIO {
             obj: self.obj.unbind(),
             min_readinto: self.min_readinto,
+            slow_reads: self.slow_reads,
             payload: PhantomData,
         }
     }
