@@ -12,7 +12,7 @@
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e" alt="License: MIT or Apache-2.0"></a>
 </p>
 
-Take a Python file object as a `#[pyfunction]` argument and use it like any Rust reader or writer. The type says whether you want bytes or text and what you will do with it. Python callers who pass the wrong thing get a clear `TypeError` before your code runs.
+Take a Python file object as a `#[pyfunction]` argument and use it like any Rust reader or writer. The argument's type declares whether the file holds bytes or text, and which operations it must support: reading, writing, seeking or access to its file descriptor. The object is checked against that type during argument conversion, so a mismatch raises a `TypeError` before the function body runs.
 
 ```toml
 [dependencies]
@@ -58,23 +58,17 @@ The plots compare pyo3-io with [`pyo3-file`](https://crates.io/crates/pyo3-file)
 
 **Reading a whole file** with `read_to_end`, from 1 to 256 MiB. At 16 MiB, pyo3-io needs half the time and half the calls.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/read-to-end-dark.svg">
-  <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/read-to-end-light.svg" width="880" alt="Three plots of throughput against CPU time, peak RAM and Python calls for files of 1 to 256 MiB. pyo3-io is faster and cheaper than pyo3-file and pyo3-filelike at every size. At 16 MiB it makes 10 calls instead of 21 and peaks at 1.2 times the file size instead of 2.1 times.">
-</picture>
+<img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/read-to-end.svg" width="880" alt="Three plots of throughput against CPU time, peak RAM and Python calls for files of 1 to 256 MiB. pyo3-io is faster and cheaper than pyo3-file and pyo3-filelike at every size. At 16 MiB it makes 10 calls instead of 21 and peaks at 1.2 times the file size instead of 2.1 times.">
 
 **Streaming a 64 MiB file** in chunks of 1 to 16 MiB. `read_bytes` keeps Python's own `bytes` instead of copying them, which halves the peak RAM.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming-dark.svg">
-  <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming-light.svg" width="880" alt="Two plots of throughput against peak RAM and CPU time for chunks of 1 to 16 MiB. With 16 MiB chunks, pyo3-io read_bytes peaks at 16 MiB of RAM, pyo3-file and pyo3-filelike at 32 MiB.">
-</picture>
+<img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming.svg" width="880" alt="Two plots of throughput against peak RAM and CPU time for chunks of 1 to 16 MiB. With 16 MiB chunks, pyo3-io read_bytes peaks at 16 MiB of RAM, pyo3-file and pyo3-filelike at 32 MiB.">
 
-What it costs: creating a wrapper takes about 0.2 µs instead of 0.1 µs, because that is when the checks run. Plain `read(&mut buf)` calls with large buffers perform the same in all three crates. The [benchmark notes](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md#measured-results) have the numbers for local files, small reads, writes and text.
+The [benchmark notes](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md#measured-results) have the numbers for local files, small reads, writes and text.
 
 ## Why not `pyo3-file` or `pyo3-filelike`?
 
-Both work well for a binary file opened with `"rb"`. The difference is what happens at the edges:
+Both wrap any Python file in one or two generic types. With pyo3-io, the signature spells out exactly what a function needs, so the compiler catches far more mistakes, and most of the rest fail with a clear error up front:
 
 | | **pyo3-io** | `pyo3-file` | `pyo3-filelike` |
 |---|:---:|:---:|:---:|
@@ -93,14 +87,11 @@ Both work well for a binary file opened with `"rb"`. The difference is what happ
 
 ### Pick a type
 
-Type names are built from what the file holds and what you need from it:
+Follow the track to spell a type name: what the file holds, then at least one thing you need from it.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names-dark.svg">
-  <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names-light.svg" width="880" alt="Py, then Binary or Text, then one or more of Read, Write, Seek and Fileno in this order. For example PyBinaryRead, PyTextReadSeek or PyBinaryReadWriteSeek.">
-</picture>
+<img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names.svg" width="880" alt="A track that starts at Py, branches into Binary or Text, and then passes Read, Write, Seek and Fileno, with a way around each.">
 
-You only get the methods you asked for. The docs have [the full list](https://docs.rs/pyo3-io/latest/pyo3_io/aliases/).
+So `PyBinaryRead`, `PyTextReadSeek` and `PyBinaryReadWriteSeek` all exist. Each type implements only the methods in its name, so calling `read` on a `PyBinaryWrite` doesn't compile. When the wrapper is created, before your function body runs, pyo3-io also checks that the Python object really has those methods and, for `io` objects, that it supports them. The docs have [the full list](https://docs.rs/pyo3-io/latest/pyo3_io/aliases/).
 
 ### Binary files are `std::io`
 
@@ -119,7 +110,7 @@ fn count_lines(source: PyBinaryRead) -> PyResult<usize> {
 
 ### Text files count characters
 
-Python text is characters, not bytes, so text types have their own small API. The encoding is chosen in Python, for example with `open("legacy.txt", encoding="latin-1")`.
+Python text is characters, not bytes, so text types have their own small API. It reads and writes `str` directly and safely: Python's `str` becomes a Rust `String` and back, and no character is ever cut in half.
 
 ```rust,no_run
 use pyo3::prelude::*;
@@ -136,7 +127,7 @@ fn peek(mut source: PyTextReadSeek) -> PyResult<String> {
 
 ### Skip the copy
 
-`read_bytes(size)` makes one Python call and hands you the `bytes` object it returned. Like any read it may come back short, and empty means the end of the file. Use `read_bytes_exact(size)` to get all of it.
+`read_bytes(size)` makes one Python call and hands you the `bytes` object it returned. There is no unnecessary copy involved. Use `read_bytes_exact(size)` when you need exactly that many bytes.
 
 ```rust,no_run
 use pyo3::{prelude::*, pybacked::PyBackedBytes};
@@ -172,7 +163,7 @@ fn digest(py: Python<'_>, mut source: PyBinaryRead) -> PyResult<usize> {
 }
 ```
 
-If you hold the GIL anyway, `source.into_bound(py)` saves attaching on every call. That makes many small reads about 1.15× faster.
+If you hold the GIL anyway, `source.into_bound(py)` saves attaching on every call. That can make a big difference in hot loops.
 
 ### Typed Python stubs (experimental)
 
@@ -187,8 +178,8 @@ class SupportsBinaryRead(Protocol):
 
 ## Contributing
 
-Issues and pull requests are welcome. [pytests/README.md](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md) explains how to run the tests and benchmarks and redraw the plots.
+Issues and pull requests are welcome. [pytests/README.md](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md) explains how to run the tests and benchmarks.
 
 ## License
 
-Licensed under either of [Apache License 2.0](https://github.com/jonasdedden/pyo3-io/blob/main/LICENSE-APACHE) or [MIT](https://github.com/jonasdedden/pyo3-io/blob/main/LICENSE-MIT), at your option. Contributions are dual-licensed the same way, without additional terms.
+Licensed under either of [Apache License 2.0](https://spdx.org/licenses/Apache-2.0.html) or [MIT](https://spdx.org/licenses/MIT.html), at your option. Contributions are dual-licensed the same way, without additional terms.

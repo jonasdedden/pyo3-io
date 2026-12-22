@@ -2,9 +2,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use pyo3_io::{
-    BoundPyBinaryRead, BoundPyTextRead, PyBinaryRead, PyBinaryWrite, PyTextRead, PyTextWrite,
-};
+use pyo3_io::{BoundPyTextRead, PyBinaryRead, PyBinaryWrite, PyTextRead, PyTextWrite};
 use std::io::{Read, Write};
 
 fn unknown(implementation: &str) -> PyErr {
@@ -80,27 +78,6 @@ fn read_range<R: Read>(mut file: R, chunk: usize) -> std::io::Result<(usize, Vec
     Ok((std::hint::black_box(data.as_slice()).len(), data))
 }
 
-/// Streams to EOF, dropping each chunk before asking for the next one.
-fn stream_bytes(
-    file: &BoundPyBinaryRead<'_>,
-    chunk: usize,
-    verify: bool,
-) -> PyResult<(usize, Vec<u8>)> {
-    let mut result = Vec::new();
-    let mut count = 0;
-    loop {
-        let data = file.read_bytes(chunk)?;
-        let bytes = std::hint::black_box(data.as_bytes());
-        if bytes.is_empty() {
-            return Ok((count, result));
-        }
-        count += bytes.len();
-        if verify {
-            result.extend_from_slice(bytes);
-        }
-    }
-}
-
 /// read_bytes and the *exact implementations request one range of `chunk` bytes. Other implementations
 /// read to EOF using read_to_end (chunk=0) or a reusable buffer (chunk>0).
 /// verify=true returns the content for untimed correctness checks only.
@@ -120,10 +97,6 @@ pub fn bench_read(
             let data = file.read_bytes(chunk)?;
             let count = std::hint::black_box(data.as_bytes()).len();
             return Ok((count, verify.then(|| data.unbind())));
-        }
-        "read_bytes-stream" => {
-            let file = obj.extract::<PyBinaryRead>()?.into_bound(obj.py());
-            stream_bytes(&file, chunk, verify)?
         }
         "read_exact" => read_range(obj.extract::<PyBinaryRead>()?.into_bound(obj.py()), chunk)?,
         "legacy-exact" => read_range(pyo3_file::PyFileLikeObject::py_new(obj.clone())?, chunk)?,
