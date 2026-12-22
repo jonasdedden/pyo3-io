@@ -1,7 +1,7 @@
 //! The crate's error type and its conversions to `io::Error` and `PyErr`.
 
 use crate::Payload;
-use pyo3::exceptions::{PyBlockingIOError, PyTypeError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::PyErr;
 use std::io;
 
@@ -89,7 +89,7 @@ pub enum Error {
         unit: &'static str,
     },
 
-    /// A count or byte offset outside this Rust API's supported range.
+    /// A byte offset beyond `i64::MAX`, the furthest Python can seek.
     #[error("{what} out of range")]
     OutOfRange {
         /// What was out of range.
@@ -199,7 +199,6 @@ impl From<Error> for PyErr {
             err @ (Error::MissingMethod { .. }
             | Error::RefusesCapability { .. }
             | Error::WrongKind { .. }) => PyTypeError::new_err(err.to_string()),
-            err @ Error::WouldBlock { .. } => PyBlockingIOError::new_err(err.to_string()),
             err => io::Error::from(err).into(),
         }
     }

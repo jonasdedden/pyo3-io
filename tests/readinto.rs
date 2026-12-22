@@ -1,17 +1,17 @@
 //! Objects whose `read` is inherited from `io.RawIOBase` or `io.BufferedIOBase` are read
 //! through `readinto`, into a `bytes` that is only handed out once no view of it remains.
 
-use pyo3::{prelude::*, types::PyModule};
+mod common;
+
+use common::eval;
+use pyo3::prelude::*;
 use pyo3_io::PyBinaryRead;
-use std::{
-    ffi::CString,
-    io::{self, Read},
-};
+use std::io::{self, Read};
 
 /// A `base` subclass with only `readinto`. Each entry of `events` is a chunk to copy in, an
 /// exception to raise, `None`, or an int to return without writing.
 fn reader<'py>(py: Python<'py>, base: &str, events: &str, body: &str) -> Bound<'py, PyAny> {
-    let code = CString::new(format!(
+    let code = format!(
         r#"
 import io
 class Reader(io.{base}):
@@ -33,10 +33,8 @@ class Reader(io.{base}):
         return len(event)
 reader = Reader()
 "#
-    ))
-    .unwrap();
-    let module = PyModule::from_code(py, &code, c"readinto.py", c"readinto").unwrap();
-    module.getattr("reader").unwrap()
+    );
+    eval(py, &code, "reader")
 }
 
 fn sizes(reader: &Bound<'_, PyAny>) -> Vec<usize> {
@@ -78,27 +76,26 @@ fn raw_readers_use_readinto_only_from_8_kib() {
 fn an_overridden_read_is_still_called() {
     Python::initialize();
     Python::attach(|py| {
-        let module = PyModule::from_code(
-            py,
-            c"
+        let code = "
 import io
-class Reader(io.RawIOBase):
+class Raw(io.RawIOBase):
     def readable(self):
         return True
-    def read(self, size=-1):
-        return b'via read'
     def readinto(self, b):
         raise AssertionError('readinto called')
-reader = Reader()
-",
-            c"read.py",
-            c"read",
-        )
-        .unwrap();
-        let file = PyBinaryRead::py_new(module.getattr("reader").unwrap())
-            .unwrap()
-            .into_bound(py);
-        assert_eq!(file.read_bytes(8).unwrap().as_bytes(), b"via read");
+class Reader(Raw):
+    def read(self, size=-1):
+        return b'via read'
+on_class = Reader()
+on_instance = Raw()
+on_instance.read = on_class.read
+";
+        for name in ["on_class", "on_instance"] {
+            let file = PyBinaryRead::py_new(eval(py, code, name)).unwrap();
+            // Large enough that an inherited `read` would be bypassed.
+            let bytes = file.bind(py).read_bytes(8192).unwrap();
+            assert_eq!(bytes.as_bytes(), b"via read", "{name}");
+        }
     });
 }
 

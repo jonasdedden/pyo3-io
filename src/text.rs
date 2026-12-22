@@ -17,9 +17,7 @@ impl PyTextPosition {
     }
 
     fn from_python(value: Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Self(
-            value.cast_into::<PyInt>().map_err(PyErr::from)?.unbind(),
-        ))
+        Ok(Self(value.cast_into::<PyInt>()?.unbind()))
     }
 }
 
@@ -54,12 +52,9 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// Appends at most `count` characters to `out`, returning how many; `out` is untouched on
     /// error.
     fn read_chars_into(&self, count: usize, out: &mut String) -> io::Result<usize> {
-        let size = i64::try_from(count).map_err(|_| Error::OutOfRange {
-            what: "character count",
-        })?;
         let obj = self.as_py_object();
         let py = obj.py();
-        let res = obj.call_method1(intern!(py, "read"), (size,))?;
+        let res = obj.call_method1(intern!(py, "read"), (count,))?;
         if res.is_none() {
             return Err(Error::would_block_read().into());
         }
@@ -105,11 +100,8 @@ impl<const READ: bool, const SEEK: bool, const FILENO: bool>
                 return Ok(());
             }
             // A short write: only now is it worth walking the characters to find where to resume.
-            let consumed = rest
-                .char_indices()
-                .nth(written)
-                .map_or(rest.len(), |(index, _)| index);
-            rest = &rest[consumed..];
+            let resume = rest.char_indices().nth(written);
+            rest = resume.map_or("", |(index, _)| &rest[index..]);
         }
         Ok(())
     }
@@ -117,16 +109,10 @@ impl<const READ: bool, const SEEK: bool, const FILENO: bool>
     /// One `write` call, returning the characters written and the characters offered.
     fn py_write(&self, text: &str) -> io::Result<(usize, usize)> {
         let obj = self.as_py_object();
-        let py = obj.py();
-        let text = PyString::new(py, text);
+        let text = PyString::new(obj.py(), text);
         // Python already knows the length; counting in Rust would be a second pass.
         let available = text.code_point_len()?;
-        let written = crate::write::write_result(
-            py,
-            obj.call_method1(intern!(py, "write"), (text,)),
-            available,
-            "characters",
-        )?;
+        let written = crate::write::write(obj, text, available, "characters")?;
         Ok((written, available))
     }
 

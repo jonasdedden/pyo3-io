@@ -11,23 +11,32 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 mod benchmarks;
 
-// ---------------------------------------------------------------- binary
-
-/// Reads the whole stream with bounded reads and standard Rust retry semantics.
-#[pyfunction]
-fn binary_read_all(py: Python<'_>, mut file: PyBinaryRead) -> PyResult<Py<PyBytes>> {
+/// Everything up to end of stream.
+fn read_all(py: Python<'_>, mut file: impl Read) -> PyResult<Py<PyBytes>> {
     let mut buffer = Vec::new();
     file.read_to_end(&mut buffer)?;
     Ok(PyBytes::new(py, &buffer).unbind())
 }
 
-/// One `read(n)` into a fixed buffer: exactly the bytes Python handed over.
-#[pyfunction]
-fn binary_read_exactly(py: Python<'_>, mut file: PyBinaryRead, n: usize) -> PyResult<Py<PyBytes>> {
+/// One read into a buffer of `n` bytes.
+fn read_once(py: Python<'_>, mut file: impl Read, n: usize) -> PyResult<Py<PyBytes>> {
     let mut buffer = vec![0u8; n];
     let read = file.read(&mut buffer)?;
-    buffer.truncate(read);
-    Ok(PyBytes::new(py, &buffer).unbind())
+    Ok(PyBytes::new(py, &buffer[..read]).unbind())
+}
+
+// ---------------------------------------------------------------- binary
+
+/// Reads the whole stream with bounded reads and standard Rust retry semantics.
+#[pyfunction]
+fn binary_read_all(py: Python<'_>, file: PyBinaryRead) -> PyResult<Py<PyBytes>> {
+    read_all(py, file)
+}
+
+/// One `read(n)` into a fixed buffer: exactly the bytes Python handed over.
+#[pyfunction]
+fn binary_read_exactly(py: Python<'_>, file: PyBinaryRead, n: usize) -> PyResult<Py<PyBytes>> {
+    read_once(py, file, n)
 }
 
 #[pyfunction]
@@ -40,12 +49,9 @@ fn binary_write(mut file: PyBinaryWrite, data: &[u8]) -> PyResult<usize> {
 /// Reads, seeks back to the start and reads again, to show `Seek` working on bytes.
 #[pyfunction]
 fn binary_seek_roundtrip(py: Python<'_>, mut file: PyBinaryReadSeek) -> PyResult<Py<PyBytes>> {
-    let mut first = vec![0u8; 4];
-    file.read_exact(&mut first)?;
+    file.read_exact(&mut [0; 4])?;
     file.seek(SeekFrom::Start(0))?;
-    let mut all = Vec::new();
-    file.read_to_end(&mut all)?;
-    Ok(PyBytes::new(py, &all).unbind())
+    read_all(py, file)
 }
 
 #[pyfunction]
@@ -104,10 +110,7 @@ fn read_on_another_thread(py: Python<'_>, file: PyBinaryRead) -> PyResult<usize>
 /// The same read with the token held throughout: no attaching happens inside the loop.
 #[pyfunction]
 fn binary_read_all_bound(py: Python<'_>, file: PyBinaryRead) -> PyResult<Py<PyBytes>> {
-    let mut file = file.into_bound(py);
-    let mut buffer = Vec::new();
-    file.read_to_end(&mut buffer)?;
-    Ok(PyBytes::new(py, &buffer).unbind())
+    read_all(py, file.into_bound(py))
 }
 
 // ---------------------------------------------------------------- text
@@ -157,10 +160,7 @@ fn text_fileno(file: PyTextFileno) -> PyResult<i32> {
 /// The untyped equivalent of [`binary_read_all`], to compare against.
 #[pyfunction]
 fn legacy_read_all(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<Py<PyBytes>> {
-    let mut file = pyo3_file::PyFileLikeObject::py_new(obj)?;
-    let mut buffer = Vec::new();
-    file.read_to_end(&mut buffer)?;
-    Ok(PyBytes::new(py, &buffer).unbind())
+    read_all(py, pyo3_file::PyFileLikeObject::py_new(obj)?)
 }
 
 /// The untyped equivalent of [`text_read_all`]: it goes through `std::io::Read`, so the
@@ -176,11 +176,7 @@ fn legacy_read_all_text(obj: Bound<'_, PyAny>) -> PyResult<String> {
 /// A single fixed-size `pyo3-file` read.
 #[pyfunction]
 fn legacy_read_once(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<Py<PyBytes>> {
-    let mut file = pyo3_file::PyFileLikeObject::py_new(obj)?;
-    let mut buffer = vec![0u8; 4096];
-    let read = file.read(&mut buffer)?;
-    buffer.truncate(read);
-    Ok(PyBytes::new(py, &buffer).unbind())
+    read_once(py, pyo3_file::PyFileLikeObject::py_new(obj)?, 4096)
 }
 
 /// The untyped equivalent of [`binary_fileno`]. `pyo3-file` exposes this through `AsRawFd`,
@@ -214,31 +210,20 @@ fn legacy_write(obj: Bound<'_, PyAny>, data: &[u8]) -> PyResult<usize> {
 /// The `pyo3-filelike` equivalent of [`binary_read_all`]. Its `From` panics on a rejected file.
 #[pyfunction]
 fn filelike_read_all(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<Py<PyBytes>> {
-    let mut file = pyo3_filelike::PyBinaryFile::from(obj);
-    let mut buffer = Vec::new();
-    file.read_to_end(&mut buffer)?;
-    Ok(PyBytes::new(py, &buffer).unbind())
+    read_all(py, pyo3_filelike::PyBinaryFile::from(obj))
 }
 
 /// A single fixed-size read through `PyBinaryFile`.
 #[pyfunction]
 fn filelike_read_once(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<Py<PyBytes>> {
-    let mut file = pyo3_filelike::PyBinaryFile::from(obj);
-    let mut buffer = vec![0u8; 4096];
-    let read = file.read(&mut buffer)?;
-    buffer.truncate(read);
-    Ok(PyBytes::new(py, &buffer).unbind())
+    read_once(py, pyo3_filelike::PyBinaryFile::from(obj), 4096)
 }
 
 /// `PyTextFile` implements `std::io::Read`, so a text object still reaches a bytes-oriented
 /// consumer, re-encoded as UTF-8. This is what that consumer receives.
 #[pyfunction]
 fn filelike_text_as_bytes(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<Py<PyBytes>> {
-    let mut file = pyo3_filelike::PyTextFile::from(obj);
-    let mut buffer = vec![0u8; 4096];
-    let read = file.read(&mut buffer)?;
-    buffer.truncate(read);
-    Ok(PyBytes::new(py, &buffer).unbind())
+    read_once(py, pyo3_filelike::PyTextFile::from(obj), 4096)
 }
 
 /// Whole-stream read through `PyTextFile`, for the benchmark.

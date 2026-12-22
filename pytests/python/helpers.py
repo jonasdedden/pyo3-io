@@ -34,6 +34,8 @@ class DuckTextReader:
 
 
 class DuckBinaryWriter:
+    limit: int | None = None
+
     def __init__(self) -> None:
         self.chunks: list[bytes] = []
         self.flushes = 0
@@ -41,8 +43,8 @@ class DuckBinaryWriter:
     def write(self, data: object, /) -> int:
         if not isinstance(data, bytes):
             raise TypeError(f"expected bytes, got {type(data).__name__}")
-        self.chunks.append(data)
-        return len(data)
+        self.chunks.append(data[: self.limit])
+        return len(self.chunks[-1])
 
     def flush(self) -> None:
         self.flushes += 1
@@ -53,6 +55,8 @@ class DuckBinaryWriter:
 
 
 class DuckTextWriter:
+    limit: int | None = None
+
     def __init__(self) -> None:
         self.chunks: list[str] = []
         self.flushes = 0
@@ -60,8 +64,8 @@ class DuckTextWriter:
     def write(self, data: object, /) -> int:
         if not isinstance(data, str):
             raise TypeError(f"expected str, got {type(data).__name__}")
-        self.chunks.append(data)
-        return len(data)
+        self.chunks.append(data[: self.limit])
+        return len(self.chunks[-1])
 
     def flush(self) -> None:
         self.flushes += 1
@@ -78,42 +82,16 @@ class Overreader:
         return b"x" * (size + 10) if size else b""
 
 
-class PartialWriter:
+class PartialWriter(DuckBinaryWriter):
     """Accepts at most 3 bytes per call, like a real short write."""
 
-    def __init__(self) -> None:
-        self.chunks: list[bytes] = []
-
-    def write(self, data: bytes, /) -> int:
-        chunk = data[:3]
-        self.chunks.append(chunk)
-        return len(chunk)
-
-    def flush(self) -> None:
-        pass
-
-    @property
-    def value(self) -> bytes:
-        return b"".join(self.chunks)
+    limit = 3
 
 
-class PartialTextWriter:
+class PartialTextWriter(DuckTextWriter):
     """Accepts at most 3 characters per call."""
 
-    def __init__(self) -> None:
-        self.chunks: list[str] = []
-
-    def write(self, data: str, /) -> int:
-        chunk = data[:3]
-        self.chunks.append(chunk)
-        return len(chunk)
-
-    def flush(self) -> None:
-        pass
-
-    @property
-    def value(self) -> str:
-        return "".join(self.chunks)
+    limit = 3
 
 
 class LiesAboutWrite:

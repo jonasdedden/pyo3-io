@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 
-use pyo3::exceptions::{PyAttributeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyString, PyType};
@@ -157,10 +157,14 @@ where
     /// of the other payload kind and ones whose `readable()`/`writable()`/`seekable()` say no.
     /// Objects outside the `io` hierarchy are taken at their word.
     pub fn py_new(obj: Bound<'_, PyAny>) -> Result<Self, Error> {
-        Self::check_payload(&obj)?;
-        Self::check_capabilities(&obj)?;
+        // Outside the `io` hierarchy there is no payload kind, `closed` or `readable()` to consult.
+        let is_io = obj.is_instance(IO_BASE.import(obj.py(), "io", "IOBase")?)?;
+        if is_io {
+            Self::check_payload(&obj)?;
+        }
+        Self::check_capabilities(&obj, is_io)?;
         Ok(Self {
-            min_readinto: if READ && !P::IS_TEXT {
+            min_readinto: if is_io && READ && !P::IS_TEXT {
                 readinto::readinto_threshold(&obj)?
             } else {
                 usize::MAX
@@ -211,20 +215,17 @@ where
         })
     }
 
-    fn check_capabilities(obj: &Bound<'_, PyAny>) -> Result<(), Error> {
+    fn check_capabilities(obj: &Bound<'_, PyAny>, is_io: bool) -> Result<(), Error> {
         let py = obj.py();
         let require = |name: &Bound<'_, PyString>, method: &'static str| -> Result<(), Error> {
-            match obj.getattr(name) {
-                Ok(value) if value.is_callable() => Ok(()),
-                Err(err) if !err.is_instance_of::<PyAttributeError>(py) => Err(err.into()),
+            match obj.getattr_opt(name)? {
+                Some(value) if value.is_callable() => Ok(()),
                 _ => Err(Error::MissingMethod {
                     type_name: type_name(obj)?,
                     method,
                 }),
             }
         };
-        // `closed` and the capability queries only have a defined meaning on IOBase.
-        let is_io = obj.is_instance(IO_BASE.import(py, "io", "IOBase")?)?;
         if is_io && io_answer(obj.getattr(intern!(py, "closed"))) == Some(true) {
             return Err(PyValueError::new_err("I/O operation on closed file").into());
         }
