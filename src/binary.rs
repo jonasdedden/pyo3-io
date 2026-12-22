@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyMemoryView, PyType};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::time::{Duration, Instant};
 
 impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     BoundPyBinaryIO<'py, true, WRITE, SEEK, FILENO>
@@ -106,13 +107,17 @@ fn snapshot<'py>(result: &Bound<'py, PyAny>, size: usize) -> io::Result<Bound<'p
     Ok(bytes.cast_into().map_err(PyErr::from)?)
 }
 
-/// The first read size of [`read_to_end`](Read::read_to_end), as std's default buffer.
-const FIRST_BULK_READ: usize = 8 * 1024;
+/// The smallest read [`read_to_end`](Read::read_to_end) makes, as std's default buffer.
+const MIN_BULK_READ: usize = 8 * 1024;
 /// Reads from a [local](is_local) source stop growing here, keeping each `bytes` Python allocates
 /// below glibc's 128 KiB mmap threshold: page faults on larger ones cost more than the calls.
 const MAX_LOCAL_READ: usize = 64 * 1024;
-/// Any other source may pay a round trip per call, so its bulk reads grow up to this.
-const MAX_BULK_READ: usize = 4 * 1024 * 1024;
+/// A 64 KiB read takes a fast source some 10 µs. From this long on, assume a round trip per call,
+/// so that asking for more at once pays for its page faults.
+const ROUND_TRIP: Duration = Duration::from_micros(100);
+/// Bulk reads that pay round trips double up to this. From there they stay at half of what has
+/// been read: still few calls, without the memory of doubling.
+const MAX_DOUBLED_READ: usize = 4 * 1024 * 1024;
 
 /// Whether `obj` reads from memory or a plain file, directly or through a buffer or wrapper that
 /// exposes it as `raw`, so that a call costs next to nothing.
@@ -159,9 +164,14 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
     /// capacity to read into.
     fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
         let start = out.len();
-        // Start from the capacity the caller reserved and double while reads fill up, as std does.
-        let mut size = (out.capacity() - start).clamp(FIRST_BULK_READ, MAX_LOCAL_READ);
+        // Start from the capacity the caller reserved, if any, and grow while reads fill up.
+        let mut size = match out.capacity() - start {
+            0 => MAX_LOCAL_READ,
+            reserved => reserved.clamp(MIN_BULK_READ, MAX_LOCAL_READ),
+        };
+        let mut round_trips = false;
         loop {
+            let asked = Instant::now();
             let (bytes, len) = match self.read_chunk(size) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 result => result?,
@@ -169,9 +179,20 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             if len == 0 {
                 return Ok(out.len() - start);
             }
+            if !round_trips && asked.elapsed() >= ROUND_TRIP {
+                round_trips = !is_local(self.as_py_object())?;
+            }
             out.extend_from_slice(&bytes.as_bytes()[..len]);
-            if len == size && (size < MAX_LOCAL_READ || !is_local(self.as_py_object())?) {
-                size = (size * 2).min(MAX_BULK_READ);
+            if len == size {
+                let max = if round_trips {
+                    MAX_DOUBLED_READ.max((out.len() - start) / 2)
+                } else {
+                    MAX_LOCAL_READ
+                };
+                size = (size * 2).min(max);
+            } else if size >= self.min_readinto {
+                // `readinto` zeroes all it asks for, and the next read likely only finds the end.
+                size = (len * 2).clamp(MIN_BULK_READ, size);
             }
         }
     }

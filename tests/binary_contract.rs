@@ -249,10 +249,12 @@ fn read_to_end_rejects_an_overlong_chunk_and_keeps_what_came_before() {
 fn recording_reader(py: Python<'_>, len: usize) -> (PyBinaryRead, Bound<'_, PyAny>) {
     let code = format!(
         r#"
+import time
 class Reader:
     def __init__(self, data):
-        self.data, self.sizes = memoryview(data), []
+        self.data, self.sizes, self.round_trip = memoryview(data), [], 0
     def read(self, size):
+        time.sleep(self.round_trip)
         self.sizes.append(size)
         chunk, self.data = self.data[:size], self.data[size:]
         return bytes(chunk)
@@ -298,6 +300,8 @@ fn large_reads_are_split_only_for_local_sources() {
             let (file, reader) = recording_reader(py, len);
             let raw = py.import("io").unwrap().call_method0("BytesIO").unwrap();
             reader.setattr("raw", raw).unwrap();
+            // However slow, such as a file on a cold disk.
+            reader.setattr("round_trip", 0.001).unwrap();
             let mut file = file.into_bound(py);
             buf.clear();
             if read_to_end {
@@ -317,19 +321,23 @@ fn large_reads_are_split_only_for_local_sources() {
 fn bulk_read_sizes_are_bounded_and_honour_reserved_capacity() {
     Python::initialize();
     Python::attach(|py| {
-        let len = 4 << 20;
-        let (file, reader) = recording_reader(py, len);
-        let mut out = Vec::new();
-        assert_eq!(file.bind(py).read_to_end(&mut out).unwrap(), len);
-        let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
-        assert_eq!(out, expected);
-        // Each call may be a round trip, so few of them.
-        let sizes = asked(&reader);
-        assert!(sizes.len() <= 11, "{sizes:?}");
-        assert!(
-            sizes.iter().all(|&size| 0 < size && size <= 4 << 20),
-            "{sizes:?}"
-        );
+        // Each call is a round trip, so few of them, whatever the size.
+        for (len, calls) in [(1 << 20, 6), (4 << 20, 8), (32 << 20, 12)] {
+            let (file, reader) = recording_reader(py, len);
+            reader.setattr("round_trip", 0.001).unwrap();
+            let mut out = Vec::new();
+            assert_eq!(file.bind(py).read_to_end(&mut out).unwrap(), len);
+            let expected: Vec<u8> = (0..=255u8).cycle().take(len).collect();
+            assert!(out == expected, "{len}");
+            let sizes = asked(&reader);
+            assert_eq!(sizes.len(), calls, "{sizes:?}");
+            // No chunk outgrows half of what is already there, beyond the first few MiB.
+            let mut read = 0;
+            for &size in &sizes {
+                assert!(0 < size && size <= (4 << 20).max(read / 2), "{sizes:?}");
+                read = len.min(read + size);
+            }
+        }
 
         // A buffer sized for a small stream is filled by one read, then one more finds the end.
         let (file, reader) = recording_reader(py, 50_000);
