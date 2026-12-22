@@ -369,11 +369,11 @@ pipe = io.FileIO(read)
 "#,
             "pipe",
         );
-        let file = py.import("io").unwrap().call_method0("BytesIO").unwrap();
+        let file_in_memory = py.import("io").unwrap().call_method0("BytesIO").unwrap();
         for (raw, round_trip, stays_split) in [
             (&pipe, 0.0, true),
             (&pipe, 0.005, true),
-            (&file, 0.005, false),
+            (&file_in_memory, 0.005, false),
         ] {
             for read_to_end in [false, true] {
                 let len = 1 << 20;
@@ -396,6 +396,24 @@ pipe = io.FileIO(read)
                 let split = sizes.iter().all(|&size| size <= 64 * 1024);
                 assert_eq!(split, stays_split, "{sizes:?}");
             }
+        }
+
+        // Asked only once per file, as it is slow on Windows. Detached too.
+        for detached in [false, true] {
+            let mut buf = vec![0; EXACT_PIECE];
+            let (mut file, reader) = recording_reader(py, 2 * buf.len());
+            reader.setattr("raw", &pipe).unwrap();
+            if detached {
+                file.read_exact(&mut buf).unwrap();
+                reader.setattr("raw", &file_in_memory).unwrap();
+                file.read_exact(&mut buf).unwrap();
+            } else {
+                let mut file = file.into_bound(py);
+                file.read_exact(&mut buf).unwrap();
+                reader.setattr("raw", &file_in_memory).unwrap();
+                file.read_exact(&mut buf).unwrap();
+            }
+            assert_eq!(asked(&reader), [64 * 1024; 8], "{detached}");
         }
         pipe.call_method0("close").unwrap();
     });

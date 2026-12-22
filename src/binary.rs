@@ -149,7 +149,8 @@ fn raw_source<'py>(obj: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
 }
 
 /// Whether a [local](is_local) source cannot seek, like a pipe, which Python opens as a plain file
-/// too. Reads then wait for whoever writes to it, and return what is there however much they ask for.
+/// too. Reads then wait for whoever writes to it, and return what is there however much they ask for:
+/// at most 64 KiB, unless the pipe was enlarged.
 /// A wrapper may refuse to seek in a file that could, so this asks the file itself.
 fn is_stream(obj: &Bound<'_, PyAny>) -> bool {
     let source = raw_source(obj);
@@ -184,6 +185,9 @@ pub(crate) struct SlowReads {
     /// The time that long reads took, less a [`ROUND_TRIP`] for each other read since, and less
     /// what [large reads](Self::after_large_read) used up.
     waited: Duration,
+    /// Whether the source [is a stream](is_stream), once known. Asking on every call made calls for
+    /// 65 KiB half as slow again on Windows, where it takes an `os.fstat`.
+    is_stream: Option<bool>,
 }
 
 /// Shorter reads do not count as waiting for the GIL.
@@ -223,6 +227,16 @@ impl SlowReads {
 impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
     BoundPyBinaryIO<'_, true, WRITE, SEEK, FILENO>
 {
+    /// [`is_stream`], but asking only once.
+    fn is_stream(&mut self) -> bool {
+        if let Some(known) = self.slow_reads.is_stream {
+            return known;
+        }
+        let answer = is_stream(self.as_py_object());
+        self.slow_reads.is_stream = Some(answer);
+        answer
+    }
+
     /// Fills `buf`, asking for all that is missing at once.
     #[inline]
     fn fill(&mut self, buf: &mut [u8]) -> io::Result<()> {
@@ -252,7 +266,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         if buf.len() <= MAX_LOCAL_READ || !is_local(self.as_py_object())? {
             return self.fill(buf);
         }
-        if is_stream(self.as_py_object()) {
+        if self.is_stream() {
             return buf
                 .chunks_mut(MAX_LOCAL_READ)
                 .try_for_each(|part| self.fill(part));
@@ -308,7 +322,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
             out.extend_from_slice(&bytes.as_bytes()[..len]);
             let read = out.len() - start;
             if first_pace.is_none()
-                && ((slow_reads.is_slow_after(elapsed) && !is_stream(self.as_py_object()))
+                && ((slow_reads.is_slow_after(elapsed) && !self.is_stream())
                     || (elapsed >= ROUND_TRIP && !is_local(self.as_py_object())?))
             {
                 first_pace = Some(started.elapsed().as_secs_f64() / read as f64);
