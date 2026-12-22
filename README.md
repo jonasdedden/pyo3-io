@@ -58,17 +58,11 @@ The plots compare pyo3-io with [`pyo3-file`](https://crates.io/crates/pyo3-file)
 
 **Reading a whole file** with `read_to_end`, from 1 to 256 MiB. At 16 MiB, pyo3-io needs half the time and half the calls.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/read-to-end-dark.svg">
-  <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/read-to-end-light.svg" width="880" alt="Three plots of throughput against CPU time, peak RAM and Python calls for files of 1 to 256 MiB. pyo3-io is faster and cheaper than pyo3-file and pyo3-filelike at every size. At 16 MiB it makes 10 calls instead of 21 and peaks at 1.2 times the file size instead of 2.1 times.">
-</picture>
+<img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/read-to-end.svg" width="880" alt="Three plots of throughput against CPU time, peak RAM and Python calls for files of 1 to 256 MiB. pyo3-io is faster and cheaper than pyo3-file and pyo3-filelike at every size. At 16 MiB it makes 10 calls instead of 21 and peaks at 1.2 times the file size instead of 2.1 times.">
 
 **Streaming a 64 MiB file** in chunks of 1 to 16 MiB. `read_bytes` keeps Python's own `bytes` instead of copying them, which halves the peak RAM.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming-dark.svg">
-  <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming-light.svg" width="880" alt="Two plots of throughput against peak RAM and CPU time for chunks of 1 to 16 MiB. With 16 MiB chunks, pyo3-io read_bytes peaks at 16 MiB of RAM, pyo3-file and pyo3-filelike at 32 MiB.">
-</picture>
+<img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/streaming.svg" width="880" alt="Two plots of throughput against peak RAM and CPU time for chunks of 1 to 16 MiB. With 16 MiB chunks, pyo3-io read_bytes peaks at 16 MiB of RAM, pyo3-file and pyo3-filelike at 32 MiB.">
 
 What it costs: creating a wrapper takes about 0.2 µs instead of 0.1 µs, because that is when the checks run. Plain `read(&mut buf)` calls with large buffers perform the same in all three crates. The [benchmark notes](https://github.com/jonasdedden/pyo3-io/blob/main/pytests/README.md#measured-results) have the numbers for local files, small reads, writes and text.
 
@@ -93,14 +87,11 @@ Both work well for a binary file opened with `"rb"`. The difference is what happ
 
 ### Pick a type
 
-Type names are built from what the file holds and what you need from it:
+Follow the track to spell a type name: what the file holds, then at least one thing you need from it.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names-dark.svg">
-  <img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names-light.svg" width="880" alt="Py, then Binary or Text, then one or more of Read, Write, Seek and Fileno in this order. For example PyBinaryRead, PyTextReadSeek or PyBinaryReadWriteSeek.">
-</picture>
+<img src="https://raw.githubusercontent.com/jonasdedden/pyo3-io/main/assets/names.svg" width="880" alt="A track that starts at Py, branches into Binary or Text, and then passes Read, Write, Seek and Fileno, with a way around each.">
 
-You only get the methods you asked for. The docs have [the full list](https://docs.rs/pyo3-io/latest/pyo3_io/aliases/).
+So `PyBinaryRead`, `PyTextReadSeek` and `PyBinaryReadWriteSeek` all exist. You only get the methods you asked for. The docs have [the full list](https://docs.rs/pyo3-io/latest/pyo3_io/aliases/).
 
 ### Binary files are `std::io`
 
