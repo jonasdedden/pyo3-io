@@ -142,6 +142,7 @@ impl ReadIntoTarget {
     ) -> PyResult<()> {
         let Self { bytes, exports } = slf.get();
         // Overflows, and so fails, only for `CLOSED`.
+        #[allow(deprecated)] // Its new name, `try_update`, is newer than the MSRV.
         let exported = exports.fetch_update(SeqCst, SeqCst, |count| count.checked_add(1));
         if exported.is_err() {
             // SAFETY: `view` is the buffer CPython asked us to fill; on failure `obj` must be NULL.
