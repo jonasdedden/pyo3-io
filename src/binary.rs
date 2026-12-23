@@ -1,6 +1,6 @@
 //! [`std::io`] implementations for binary files, which pass bytes through undecoded.
 
-use crate::{readinto, readinto::MinReadinto, BinaryPayload, BoundPyBinaryIO, Error, PyBinaryIO};
+use crate::{readinto, BinaryPayload, BoundPyBinaryIO, Error, PyBinaryIO};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -20,11 +20,10 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// copying, or an immutable snapshot of any other readable buffer. If the object's `read`
     /// is inherited from `io.RawIOBase` or `io.BufferedIOBase`, which delegate to `readinto`,
     /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
-    /// For `RawIOBase` that happens from 32 KiB, below which `readinto`'s per-call overhead
-    /// outweighs the copy, and only before Python 3.15, whose `read` makes no such copy. It does
-    /// not happen after a read that returned little of what was asked for either, as `readinto`
-    /// needs all of it zeroed. Which `read` the object inherits is checked once, when the wrapper
-    /// is created.
+    /// For `RawIOBase` that happens from 8 KiB, below which `readinto`'s per-call overhead
+    /// outweighs the copy, and not after a read that returned little of what was asked for, as
+    /// `readinto` needs all of it zeroed. Which `read` the object inherits is checked once, when
+    /// the wrapper is created.
     /// The result can outlive the reader.
     ///
     /// `None` maps to [`io::ErrorKind::WouldBlock`], non-buffers and oversized results to
@@ -34,26 +33,12 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     ///
     /// To get exactly `size` bytes, use [`read_bytes_exact`](Self::read_bytes_exact). A
     /// detached reader can use these methods through [`bind`](crate::PyIO::bind).
-    #[inline]
     pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
-        let obj = self.as_py_object();
-        let can_readinto = size >= self.min_readinto.once;
-        if can_readinto && !self.sparse_reads.expected() {
-            let bytes = readinto::read_into_new(obj, size, false)?;
-            self.sparse_reads.after_read(bytes.as_bytes().len(), size);
+        let (bytes, len) = self.read_chunk(size)?;
+        if len == bytes.as_bytes().len() {
             return Ok(bytes);
         }
-        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
-        let bytes = match result.cast_into::<PyBytes>() {
-            Ok(bytes) => bytes,
-            Err(err) => snapshot(&err.into_inner(), size)?,
-        };
-        let len = bytes.as_bytes().len();
-        check_size(len, size)?;
-        if can_readinto {
-            self.sparse_reads.after_read(len, size);
-        }
-        Ok(bytes)
+        Ok(PyBytes::new(bytes.py(), &bytes.as_bytes()[..len]))
     }
 
     /// Returns exactly `size` bytes, reading until they have arrived and retrying
@@ -65,8 +50,8 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// with [`io::ErrorKind::UnexpectedEof`]; what was read before an error is lost.
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
-        if size > 0 && size >= self.min_readinto.exact {
-            return readinto::read_into_new(obj, size, true);
+        if size > 0 && size >= self.min_readinto {
+            return Ok(readinto::read_into_new(obj, size, true)?.0);
         }
         let mut chunks = Vec::new();
         let mut got = 0;
@@ -85,6 +70,29 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
         let py = obj.py();
         let joined = PyBytes::new(py, b"").call_method1(intern!(py, "join"), (chunks,))?;
         Ok(joined.cast_into().map_err(PyErr::from)?)
+    }
+
+    /// One read of at most `size` bytes: a `bytes` whose first `len` bytes are the data.
+    #[inline]
+    fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
+        let obj = self.as_py_object();
+        let can_readinto = size >= self.min_readinto;
+        if can_readinto && !self.sparse_reads.expected() {
+            let (bytes, len) = readinto::read_into_new(obj, size, false)?;
+            self.sparse_reads.after_read(len, size);
+            return Ok((bytes, len));
+        }
+        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
+        let bytes = match result.cast_into::<PyBytes>() {
+            Ok(bytes) => bytes,
+            Err(err) => snapshot(&err.into_inner(), size)?,
+        };
+        let len = bytes.as_bytes().len();
+        check_size(len, size)?;
+        if can_readinto {
+            self.sparse_reads.after_read(len, size);
+        }
+        Ok((bytes, len))
     }
 }
 
@@ -181,8 +189,7 @@ fn is_fifo(source: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// if much arrives, as it copies that, so each read goes the way that suited the last one. Both ask
 /// for the same size.
 ///
-/// `None` for all other objects: `BufferedIOBase` has no such `read` to use instead, and from
-/// Python 3.15 on, single reads never use `readinto` if there is a `read`.
+/// `None` for all other objects: `BufferedIOBase` has no such `read` to use instead.
 #[derive(Clone)]
 pub(crate) struct SparseReads(Option<Arc<AtomicBool>>);
 
@@ -190,10 +197,9 @@ pub(crate) struct SparseReads(Option<Arc<AtomicBool>>);
 const SPARSE: usize = 8;
 
 impl SparseReads {
-    pub(crate) fn new(min_readinto: MinReadinto) -> Self {
-        // Only between its extremes for objects that inherit `RawIOBase.read`, before Python 3.15.
-        let has_choice = (1..usize::MAX).contains(&min_readinto.once);
-        Self(has_choice.then(Arc::default))
+    /// `min_readinto` is only between its extremes for objects that inherit `RawIOBase.read`.
+    pub(crate) fn new(min_readinto: usize) -> Self {
+        Self((1..usize::MAX).contains(&min_readinto).then(Arc::default))
     }
 
     /// Whether the next read likely returns little.
@@ -277,7 +283,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// Fills `buf`, asking for all that is missing at once.
     #[inline]
     fn fill(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() >= self.min_readinto.exact {
+        if buf.len() >= self.min_readinto {
             buf.copy_from_slice(self.read_bytes_exact(buf.len())?.as_bytes());
             return Ok(());
         }
@@ -293,10 +299,9 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         if buf.is_empty() {
             return Ok(0);
         }
-        let bytes = self.read_bytes(buf.len())?;
-        let bytes = bytes.as_bytes();
-        buf[..bytes.len()].copy_from_slice(bytes);
-        Ok(bytes.len())
+        let (bytes, len) = self.read_chunk(buf.len())?;
+        buf[..len].copy_from_slice(&bytes.as_bytes()[..len]);
+        Ok(len)
     }
 
     /// Std's contract, but asking a source that is not local for all of `buf` at once.
@@ -349,16 +354,15 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         let mut first_pace = None;
         loop {
             let asked = Instant::now();
-            let bytes = match self.read_bytes(size) {
+            let (bytes, len) = match self.read_chunk(size) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 result => result?,
             };
-            let len = bytes.as_bytes().len();
             if len == 0 {
                 return Ok(out.len() - start);
             }
             let elapsed = asked.elapsed();
-            out.extend_from_slice(bytes.as_bytes());
+            out.extend_from_slice(&bytes.as_bytes()[..len]);
             let read = out.len() - start;
             if first_pace.is_none()
                 && ((slow_reads.is_slow_after(elapsed) && !self.is_stream())
@@ -374,8 +378,8 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
                     Some(_) => MAX_DOUBLED_READ,
                 };
                 size = (size * 2).min(max);
-            } else if size >= self.min_readinto.exact {
-                // All that is asked for gets allocated, and mostly zeroed, for `readinto`, and the next read likely only finds the end.
+            } else if size >= self.min_readinto {
+                // `readinto` zeroes all it asks for, and the next read likely only finds the end.
                 size = (len * 2).clamp(MIN_BULK_READ, size);
             }
         }

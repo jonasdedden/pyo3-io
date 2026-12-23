@@ -92,6 +92,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "pyo3",
+ "pyo3-build-config",
  "thiserror",
 ]
 

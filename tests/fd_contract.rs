@@ -24,12 +24,9 @@ fn owned_duplicate_survives_python_close() {
         let duplicate = file.try_clone_fd().unwrap();
         let bound_duplicate = file.bind(py).try_clone_fd().unwrap();
         assert_ne!(duplicate.as_raw_fd(), file.fileno().unwrap());
-        let inheritable = py
-            .import("os")
-            .unwrap()
-            .call_method1("get_inheritable", (duplicate.as_raw_fd(),))
-            .unwrap();
-        assert!(!inheritable.extract::<bool>().unwrap());
+        // SAFETY: F_GETFD only reads descriptor flags; duplicate is owned and remains open.
+        let flags = unsafe { libc::fcntl(duplicate.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
         source.call_method0("close").unwrap();
         assert!(file.fileno().is_err());
         let mut owned_file = std::fs::File::from(duplicate);

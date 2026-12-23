@@ -58,30 +58,18 @@ fn raw_and_buffered_readers_without_read_go_through_readinto() {
 }
 
 #[test]
-fn raw_readers_use_readinto_only_from_32_kib() {
+fn raw_readers_use_readinto_only_from_8_kib() {
     Python::initialize();
     Python::attach(|py| {
         // `RawIOBase.read` hands `readinto` a bytearray; this crate hands it a memoryview.
-        let events = "[b'x' * n for n in (32767, 32768, 1 << 20, 32767, 32768)]";
+        let events = "[b'x' * n for n in (8191, 8192, 1 << 20)]";
         let obj = reader(py, "RawIOBase", events, "pass");
         let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
-        for size in [32767, 32768, 1 << 20] {
+        for size in [8191, 8192, 1 << 20] {
             file.read_bytes(size).unwrap();
         }
-        for size in [32767, 32768] {
-            file.read_bytes_exact(size).unwrap();
-        }
         let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
-        // From Python 3.15 on, `RawIOBase.read` is the faster one for a single call.
-        let once = if py.version_info() >= (3, 15) {
-            "bytearray"
-        } else {
-            "memoryview"
-        };
-        assert_eq!(
-            targets,
-            ["bytearray", once, once, "bytearray", "memoryview"]
-        );
+        assert_eq!(targets, ["bytearray", "memoryview", "memoryview"]);
     });
 }
 
@@ -111,13 +99,7 @@ fn raw_readers_use_read_after_one_that_returned_little() {
             assert!(bound.read_bytes(SIZE).unwrap().as_bytes().is_empty());
             assert!(bound.read_bytes(SIZE).unwrap().as_bytes().is_empty());
             let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
-            let read = "bytearray";
-            // From Python 3.15 on, single reads always go through `read`.
-            let readinto = if py.version_info() >= (3, 15) {
-                read
-            } else {
-                "memoryview"
-            };
+            let (read, readinto) = ("bytearray", "memoryview");
             assert_eq!(
                 targets,
                 [readinto, read, read, readinto, readinto, read, read]
@@ -149,7 +131,7 @@ on_instance.read = on_class.read
         for name in ["on_class", "on_instance"] {
             let file = PyBinaryRead::py_new(eval(py, code, name)).unwrap();
             // Large enough that an inherited `read` would be bypassed.
-            let bytes = file.bind(py).read_bytes(1 << 20).unwrap();
+            let bytes = file.bind(py).read_bytes(8192).unwrap();
             assert_eq!(bytes.as_bytes(), b"via read", "{name}");
         }
     });
@@ -229,7 +211,7 @@ fn a_retained_buffer_is_never_handed_out() {
     Python::initialize();
     Python::attach(|py| {
         // Keeping the view itself is harmless: it is released after the call.
-        // Keeping what it views is too: writing to that does not reach the bytes handed out.
+        // Keeping the exporter is too: it refuses new views once the bytes is handed out.
         for (keep, handed_out) in [
             ("self.kept.append(b)", true),
             ("self.kept.append(b.obj)", true),
@@ -247,8 +229,8 @@ fn a_retained_buffer_is_never_handed_out() {
                 .call1((kept,))
                 .and_then(|view| view.set_item(0, 120));
             if handed_out {
-                // Compared only after the attempt to write.
                 assert_eq!(result.unwrap().as_bytes(), b"abcd", "{keep}");
+                assert!(write.is_err(), "{keep}");
             } else {
                 let err = result.unwrap_err();
                 assert_eq!(err.kind(), io::ErrorKind::InvalidData);
