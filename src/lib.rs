@@ -15,25 +15,7 @@ mod fd;
 mod introspection;
 mod io_types;
 mod payload;
-#[cfg(any(not(Py_LIMITED_API), Py_3_11))]
 mod readinto;
-/// Without the buffer protocol (limited API before 3.11), every binary read goes through `read`.
-#[cfg(all(Py_LIMITED_API, not(Py_3_11)))]
-mod readinto {
-    use pyo3::{prelude::*, types::PyBytes};
-
-    pub(crate) fn readinto_threshold(_: &Bound<'_, PyAny>) -> PyResult<usize> {
-        Ok(usize::MAX)
-    }
-
-    pub(crate) fn read_into_new<'py>(
-        _: &Bound<'py, PyAny>,
-        _: usize,
-        _: bool,
-    ) -> std::io::Result<(Bound<'py, PyBytes>, usize)> {
-        unreachable!("readinto_threshold is always usize::MAX")
-    }
-}
 mod text;
 mod write;
 
@@ -96,9 +78,9 @@ pub use aliases::{
 /// Use a [named alias](aliases) rather than spelling out the parameters.
 pub struct PyIO<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: bool> {
     obj: Py<PyAny>,
-    /// The smallest binary read made through `readinto` rather than `read`, decided once at
+    /// The smallest binary reads made through `readinto` rather than `read`, decided once at
     /// construction; see `readinto.rs`.
-    min_readinto: usize,
+    min_readinto: readinto::MinReadinto,
     /// Only used by binary reads.
     slow_reads: binary::SlowReads,
     /// Shared with clones and bound forms, as [`read_bytes`](BoundPyIO::read_bytes) does not
@@ -171,9 +153,9 @@ where
         }
         Self::check_capabilities(&obj, is_io)?;
         let min_readinto = if is_io && READ && !P::IS_TEXT {
-            readinto::readinto_threshold(&obj)?
+            readinto::min_readinto(&obj)?
         } else {
-            usize::MAX
+            readinto::MinReadinto::NEVER
         };
         Ok(Self {
             min_readinto,
@@ -347,7 +329,7 @@ pub struct BoundPyIO<
     const FILENO: bool,
 > {
     obj: Bound<'py, PyAny>,
-    min_readinto: usize,
+    min_readinto: readinto::MinReadinto,
     slow_reads: binary::SlowReads,
     sparse_reads: binary::SparseReads,
     payload: PhantomData<fn() -> P>,

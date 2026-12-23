@@ -1,34 +1,55 @@
 //! Reading through `readinto` for objects whose `read` is inherited from `io.RawIOBase` or
-//! `io.BufferedIOBase`. `RawIOBase.read(n)` zero-fills a `bytearray(n)`, calls `readinto` and
+//! `io.BufferedIOBase`. `RawIOBase.read(n)` allocates a `bytearray(n)`, calls `readinto` and
 //! copies the result into a new `bytes`; calling `readinto` on a fresh `bytes` skips the second
-//! allocation and the copy.
+//! allocation and the copy. From Python 3.15 on, `RawIOBase.read` needs neither.
 //!
-//! `readinto` gets a writable `memoryview` of a new `bytes` through [`ReadIntoTarget`], which
-//! counts the views it has handed out. The `bytes` is only handed back once none remain, so it
-//! cannot change after the caller gets it. Rust memory is never exposed to Python: a view the
-//! callee kept would outlive it.
+//! `readinto` gets the writable `memoryview` of an `io.BytesIO`, whose `getvalue()` then returns
+//! the `bytes` underneath without copying it. `BytesIO` refuses to be resized while a view of it
+//! exists, and copies rather than let a view change a `bytes` it has returned. Rust memory is never
+//! exposed to Python: a view the callee kept would outlive it.
 
 use crate::{binary::check_size, Error};
 use pyo3::exceptions::PyBufferError;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyMemoryView, PySlice};
-use pyo3::{ffi, intern};
+use pyo3::types::{PyBytes, PySlice, PyType};
 use std::io;
-use std::os::raw::c_int;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// The smallest request worth reading through `readinto` when `read` is `RawIOBase.read`. The
-/// exporter, `memoryview` and `release()` cost about 80 ns a call; `RawIOBase.read`'s extra
-/// allocation and copy cost as much near 4 KiB.
-const MIN_RAW_READINTO: usize = 8 * 1024;
+/// `BytesIO` and its view cost about 0.3 µs a call; `RawIOBase.read`'s extra allocation and copy
+/// cost as much near 32 KiB.
+const MIN_RAW_READINTO: usize = 32 * 1024;
 
-/// The smallest request to read through `readinto` rather than `read`; `usize::MAX` for never.
+/// The smallest requests to read through `readinto` rather than `read`; `usize::MAX` for never.
+#[derive(Clone, Copy)]
+pub(crate) struct MinReadinto {
+    /// For a single call.
+    pub(crate) once: usize,
+    /// For filling the whole request, however many calls that takes.
+    pub(crate) exact: usize,
+}
+
+impl MinReadinto {
+    pub(crate) const NEVER: Self = Self::from(usize::MAX);
+
+    const fn from(size: usize) -> Self {
+        Self {
+            once: size,
+            exact: size,
+        }
+    }
+}
+
+/// Which reads of `obj` go through `readinto`.
 ///
 /// `io.RawIOBase.read` delegates to `readinto`, so `readinto` is used from
-/// [`MIN_RAW_READINTO`]. `io.BufferedIOBase.read` raises, so `readinto` is always used.
-pub(crate) fn readinto_threshold(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
+/// [`MIN_RAW_READINTO`]. From Python 3.15 on that `read` is faster for a single call, but not for
+/// several short ones, whose results have to be joined. `io.BufferedIOBase.read` raises, so
+/// `readinto` is always used.
+pub(crate) fn min_readinto(obj: &Bound<'_, PyAny>) -> PyResult<MinReadinto> {
     static INHERITED_READS: PyOnceLock<[Py<PyAny>; 2]> = PyOnceLock::new();
+    static RAW: PyOnceLock<MinReadinto> = PyOnceLock::new();
     let py = obj.py();
     let name = intern!(py, "read");
     let [raw, buffered] = INHERITED_READS.get_or_try_init(py, || {
@@ -37,60 +58,63 @@ pub(crate) fn readinto_threshold(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
         PyResult::Ok([read("RawIOBase")?, read("BufferedIOBase")?])
     })?;
     let Ok(read) = obj.get_type().getattr(name) else {
-        return Ok(usize::MAX);
+        return Ok(MinReadinto::NEVER);
     };
-    let threshold = if read.is(raw) {
-        MIN_RAW_READINTO
+    let min = if read.is(raw) {
+        *RAW.get_or_init(py, || {
+            let mut min = MinReadinto::from(MIN_RAW_READINTO);
+            if py.version_info() >= (3, 15) {
+                min.once = usize::MAX;
+            }
+            min
+        })
     } else if read.is(buffered) {
-        0
+        MinReadinto::from(0)
     } else {
-        return Ok(usize::MAX);
+        return Ok(MinReadinto::NEVER);
     };
     // A `read` set on the instance wins over the inherited one.
     let inherited = read.call_method1(intern!(py, "__get__"), (obj,))?;
     Ok(if obj.getattr(name)?.eq(inherited)? {
-        threshold
+        min
     } else {
-        usize::MAX
+        MinReadinto::NEVER
     })
 }
 
-/// Calls `readinto` on a new `bytes` of `size` bytes: once, or until it is full if `exact`
-/// (retrying `Interrupted`, failing with `UnexpectedEof` at EOF). Returns the `bytes` and how
-/// much of it was filled.
+/// Calls `readinto` on a new buffer of `size` bytes: once, or until it is full if `exact`
+/// (retrying `Interrupted`, failing with `UnexpectedEof` at EOF). Returns the part it filled.
 pub(crate) fn read_into_new<'py>(
     obj: &Bound<'py, PyAny>,
     size: usize,
     exact: bool,
-) -> io::Result<(Bound<'py, PyBytes>, usize)> {
+) -> io::Result<Bound<'py, PyBytes>> {
+    static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     let py = obj.py();
-    // Zero-filled, so a `readinto` that reports bytes it did not write exposes no
-    // uninitialised memory.
-    let bytes = PyBytes::new_with(py, size, |_| Ok(()))?;
-    let target = Bound::new(
-        py,
-        ReadIntoTarget {
-            bytes: bytes.clone().unbind(),
-            exports: AtomicUsize::new(0),
-        },
-    )?;
-    let view = PyMemoryView::from(target.as_any())?;
+    // Passed on without keeping a reference: `BytesIO` copies a `bytes` that is shared before
+    // exposing it as writable. Zero-filled, so a `readinto` that reports bytes it did not write
+    // exposes no uninitialised memory.
+    let zeros = PyBytes::new_with(py, size, |_| Ok(()))?;
+    let buffer = BYTES_IO.import(py, "io", "BytesIO")?.call1((zeros,))?;
+    let view = buffer.call_method0(intern!(py, "getbuffer"))?;
     let filled = fill(obj, &view, size, exact);
-    // Fails only if something still exports `view`; the count check below catches that too.
+    // Fails only if something still exports `view`; `truncate` below catches that too.
     let _ = view.call_method0(intern!(py, "release"));
-    drop(view);
     let filled = filled?;
-    // From here on the exporter refuses new views.
-    let exports = &target.get().exports;
-    if exports.compare_exchange(0, CLOSED, SeqCst, SeqCst).is_err() {
-        return Err(Error::RetainedBuffer.into());
+    if let Err(err) = buffer.call_method1(intern!(py, "truncate"), (filled,)) {
+        return Err(if err.is_instance_of::<PyBufferError>(py) {
+            Error::RetainedBuffer.into()
+        } else {
+            err.into()
+        });
     }
-    Ok((bytes, filled))
+    let bytes = buffer.call_method0(intern!(py, "getvalue"))?;
+    Ok(bytes.cast_into().map_err(PyErr::from)?)
 }
 
 fn fill(
     obj: &Bound<'_, PyAny>,
-    view: &Bound<'_, PyMemoryView>,
+    view: &Bound<'_, PyAny>,
     size: usize,
     exact: bool,
 ) -> io::Result<usize> {
@@ -98,7 +122,7 @@ fn fill(
     let mut filled = 0;
     loop {
         let rest = if filled == 0 {
-            view.clone().into_any()
+            view.clone()
         } else {
             view.get_item(PySlice::new(py, filled as isize, size as isize, 1))?
         };
@@ -119,63 +143,5 @@ fn fill(
         if got == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-    }
-}
-
-/// The value of [`ReadIntoTarget::exports`] once the `bytes` has been handed out.
-const CLOSED: usize = usize::MAX;
-
-/// Exports a writable buffer over a `bytes` that nothing else has seen yet.
-#[pyclass(frozen, module = "pyo3_io", name = "_ReadIntoTarget")]
-struct ReadIntoTarget {
-    bytes: Py<PyBytes>,
-    /// Views handed out and not yet released, or [`CLOSED`].
-    exports: AtomicUsize,
-}
-
-#[pymethods]
-impl ReadIntoTarget {
-    unsafe fn __getbuffer__(
-        slf: Bound<'_, Self>,
-        view: *mut ffi::Py_buffer,
-        flags: c_int,
-    ) -> PyResult<()> {
-        let Self { bytes, exports } = slf.get();
-        // Overflows, and so fails, only for `CLOSED`.
-        #[allow(deprecated)] // Its new name, `try_update`, is newer than the MSRV.
-        let exported = exports.fetch_update(SeqCst, SeqCst, |count| count.checked_add(1));
-        if exported.is_err() {
-            // SAFETY: `view` is the buffer CPython asked us to fill; on failure `obj` must be NULL.
-            unsafe { (*view).obj = std::ptr::null_mut() };
-            return Err(PyBufferError::new_err(
-                "the readinto() buffer was already returned",
-            ));
-        }
-        let len = bytes.as_bytes(slf.py()).len();
-        // SAFETY: the `bytes` was created by `read_into_new` and only reaches Python through this
-        // exporter, so writing to it is unobservable until `read_into_new` hands it out, which
-        // happens only after every view has been released and `exports` is `CLOSED`. `bytes` keeps
-        // it alive while exported, and `PyBuffer_FillInfo` stores a new reference to `slf` in
-        // `view.obj` (or NULL on failure).
-        let filled = unsafe {
-            let data = ffi::PyBytes_AsString(bytes.as_ptr());
-            ffi::PyBuffer_FillInfo(
-                view,
-                slf.as_ptr(),
-                data.cast(),
-                len as ffi::Py_ssize_t,
-                0,
-                flags,
-            )
-        };
-        if filled == -1 {
-            exports.fetch_sub(1, SeqCst);
-            return Err(PyErr::fetch(slf.py()));
-        }
-        Ok(())
-    }
-
-    unsafe fn __releasebuffer__(&self, _view: *mut ffi::Py_buffer) {
-        self.exports.fetch_sub(1, SeqCst);
     }
 }
