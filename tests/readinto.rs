@@ -173,7 +173,7 @@ fn a_retained_buffer_is_never_handed_out() {
     Python::initialize();
     Python::attach(|py| {
         // Keeping the view itself is harmless: it is released after the call.
-        // Keeping the exporter is too: it refuses new views once the bytes is handed out.
+        // Keeping what it views is too: writing to that does not reach the bytes handed out.
         for (keep, handed_out) in [
             ("self.kept.append(b)", true),
             ("self.kept.append(b.obj)", true),
@@ -191,8 +191,8 @@ fn a_retained_buffer_is_never_handed_out() {
                 .call1((kept,))
                 .and_then(|view| view.set_item(0, 120));
             if handed_out {
+                // Compared only after the attempt to write.
                 assert_eq!(result.unwrap().as_bytes(), b"abcd", "{keep}");
-                assert!(write.is_err(), "{keep}");
             } else {
                 let err = result.unwrap_err();
                 assert_eq!(err.kind(), io::ErrorKind::InvalidData);

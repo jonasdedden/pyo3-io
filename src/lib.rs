@@ -15,25 +15,7 @@ mod fd;
 mod introspection;
 mod io_types;
 mod payload;
-#[cfg(any(not(Py_LIMITED_API), Py_3_11))]
 mod readinto;
-/// Without the buffer protocol (limited API before 3.11), every binary read goes through `read`.
-#[cfg(all(Py_LIMITED_API, not(Py_3_11)))]
-mod readinto {
-    use pyo3::{prelude::*, types::PyBytes};
-
-    pub(crate) fn readinto_threshold(_: &Bound<'_, PyAny>) -> PyResult<usize> {
-        Ok(usize::MAX)
-    }
-
-    pub(crate) fn read_into_new<'py>(
-        _: &Bound<'py, PyAny>,
-        _: usize,
-        _: bool,
-    ) -> std::io::Result<(Bound<'py, PyBytes>, usize)> {
-        unreachable!("readinto_threshold is always usize::MAX")
-    }
-}
 mod text;
 mod write;
 
