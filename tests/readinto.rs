@@ -75,37 +75,61 @@ fn raw_readers_use_readinto_only_from_8_kib() {
 
 /// `readinto` needs a zeroed buffer, which costs far more than a read that returns little.
 #[test]
-fn raw_readers_use_read_after_one_that_returned_little() {
+fn raw_readers_use_read_after_two_that_returned_little() {
     const SIZE: usize = 1 << 20;
+    const FULL: Option<usize> = Some(SIZE);
+    const LITTLE: Option<usize> = Some(1400);
+    let (read, readinto) = ("bytearray", "memoryview");
+    // What each read returns, `None` if it would block, and what it goes through.
+    let reads = [
+        (LITTLE, readinto),
+        // Taking turns with full ones, which are far slower through `read`.
+        (FULL, readinto),
+        (LITTLE, readinto),
+        (FULL, readinto),
+        (LITTLE, readinto),
+        (None, readinto),
+        (None, read),
+        (LITTLE, read),
+        (FULL, read),
+        (FULL, readinto),
+        (None, readinto),
+        (LITTLE, readinto),
+        // The end of the file changes nothing.
+        (Some(0), read),
+        (Some(0), read),
+    ];
     Python::initialize();
     Python::attach(|py| {
-        let events = "[b'x' * n for n in (1400, 1400, 1 << 20, 1 << 20, 1400)]";
+        let events: Vec<_> = reads
+            .iter()
+            .map(|(returned, _)| match returned {
+                Some(len) => format!("b'x' * {len}"),
+                None => "None".to_owned(),
+            })
+            .collect();
+        let events = format!("[{}]", events.join(", "));
         for through_std in [false, true] {
-            let obj = reader(py, "RawIOBase", events, "pass");
+            let obj = reader(py, "RawIOBase", &events, "pass");
             let mut file = PyBinaryRead::py_new(obj.clone()).unwrap();
-            let bound = file.bind(py);
             let mut buf = vec![0; SIZE];
-            let mut read = || {
-                if through_std {
-                    file.read(&mut buf).unwrap()
+            for (returned, _) in reads {
+                let result = if through_std {
+                    file.read(&mut buf)
                 } else {
                     // Remembered even if every read binds anew.
-                    file.bind(py).read_bytes(SIZE).unwrap().as_bytes().len()
+                    let bytes = file.bind(py).read_bytes(SIZE);
+                    bytes.map(|bytes| bytes.as_bytes().len())
+                };
+                match returned {
+                    Some(len) => assert_eq!(result.unwrap(), len),
+                    None => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock),
                 }
-            };
-            assert_eq!([(); 4].map(|()| read()), [1400, 1400, SIZE, SIZE]);
-            // Also shared with what was bound before. The end of the file changes nothing.
-            assert_eq!(bound.read_bytes(SIZE).unwrap().as_bytes().len(), 1400);
-            assert!(bound.read_bytes(SIZE).unwrap().as_bytes().is_empty());
-            assert!(bound.read_bytes(SIZE).unwrap().as_bytes().is_empty());
+            }
             let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
-            let (read, readinto) = ("bytearray", "memoryview");
-            assert_eq!(
-                targets,
-                [readinto, read, read, readinto, readinto, read, read]
-            );
+            assert_eq!(targets, reads.map(|(_, target)| target));
             // Always asks for all of it.
-            assert_eq!(sizes(&obj), [SIZE; 7]);
+            assert_eq!(sizes(&obj), [SIZE; 14]);
         }
     });
 }

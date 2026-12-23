@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyMemoryView, PyType};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// is inherited from `io.RawIOBase` or `io.BufferedIOBase`, which delegate to `readinto`,
     /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
     /// For `RawIOBase` that happens from 8 KiB, below which `readinto`'s per-call overhead
-    /// outweighs the copy, and not after a read that returned little of what was asked for, as
+    /// outweighs the copy, and not after reads that returned little of what was asked for, as
     /// `readinto` needs all of it zeroed. Which `read` the object inherits is checked once, when
     /// the wrapper is created.
     /// The result can outlive the reader.
@@ -75,13 +75,21 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// One read of at most `size` bytes: a `bytes` whose first `len` bytes are the data.
     #[inline]
     fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
-        let obj = self.as_py_object();
-        let can_readinto = size >= self.min_readinto;
-        if can_readinto && !self.sparse_reads.expected() {
-            let (bytes, len) = readinto::read_into_new(obj, size, false)?;
-            self.sparse_reads.after_read(len, size);
-            return Ok((bytes, len));
+        if size < self.min_readinto {
+            return self.call_read(size);
         }
+        let result = if self.sparse_reads.expected() {
+            self.call_read(size)
+        } else {
+            readinto::read_into_new(self.as_py_object(), size, false)
+        };
+        self.sparse_reads.after_read(&result, size);
+        result
+    }
+
+    #[inline]
+    fn call_read(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
+        let obj = self.as_py_object();
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
         let bytes = match result.cast_into::<PyBytes>() {
             Ok(bytes) => bytes,
@@ -89,9 +97,6 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
         };
         let len = bytes.as_bytes().len();
         check_size(len, size)?;
-        if can_readinto {
-            self.sparse_reads.after_read(len, size);
-        }
         Ok((bytes, len))
     }
 }
@@ -181,20 +186,23 @@ fn is_fifo(source: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(mode & S_IFMT == S_IFIFO)
 }
 
-/// Notices when an object that inherits `RawIOBase.read` returns far less than asked for, like a
-/// socket does.
+/// Notices when an object that inherits `RawIOBase.read` keeps returning far less than asked for,
+/// like a socket does, or nothing yet, like a non-blocking one.
 ///
 /// `readinto` gets a zeroed buffer, so such a read costs as much as a full one: some 200 µs for
-/// 5 MiB, against 2 µs through `RawIOBase.read`, which does not zero its buffer. That is slower only
-/// if much arrives, as it copies that, so each read goes the way that suited the last one. Both ask
-/// for the same size.
+/// 5 MiB, against 2 µs through `RawIOBase.read`, which does not zero its buffer. But that takes
+/// several times as long if much arrives, as it copies that. So it is only used after
+/// [`MIN_SPARSE_READS`], and until more arrives again. Both ask for the same size.
 ///
 /// `None` for all other objects: `BufferedIOBase` has no such `read` to use instead.
 #[derive(Clone)]
-pub(crate) struct SparseReads(Option<Arc<AtomicBool>>);
+pub(crate) struct SparseReads(Option<Arc<AtomicU8>>);
 
 /// Reads that return less than this fraction of what was asked for are faster through `read`.
 const SPARSE: usize = 8;
+/// How many such reads in a row it takes to expect another one. More than one, as a source may hand
+/// out large blocks, each with a small rest at the end.
+const MIN_SPARSE_READS: u8 = 2;
 
 impl SparseReads {
     /// `min_readinto` is only between its extremes for objects that inherit `RawIOBase.read`.
@@ -204,14 +212,27 @@ impl SparseReads {
 
     /// Whether the next read likely returns little.
     fn expected(&self) -> bool {
-        self.0.as_ref().is_some_and(|last| last.load(Relaxed))
+        self.0
+            .as_ref()
+            .is_some_and(|in_a_row| in_a_row.load(Relaxed) >= MIN_SPARSE_READS)
     }
 
-    fn after_read(&self, got: usize, asked: usize) {
-        // The end of the file says nothing about reads after seeking back.
-        if let (Some(last), 1..) = (&self.0, got) {
-            last.store(got < asked / SPARSE, Relaxed);
-        }
+    fn after_read(&self, result: &io::Result<(Bound<'_, PyBytes>, usize)>, asked: usize) {
+        let Some(in_a_row) = &self.0 else { return };
+        let sparse = match result {
+            // The end of the file says nothing about reads after seeking back.
+            Ok((_, 0)) => return,
+            Ok((_, got)) => *got < asked / SPARSE,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => true,
+            Err(_) => return,
+        };
+        // Threads that share the file may miss each other's reads here, which only costs time.
+        let count = if sparse {
+            in_a_row.load(Relaxed).saturating_add(1)
+        } else {
+            0
+        };
+        in_a_row.store(count, Relaxed);
     }
 }
 

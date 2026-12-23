@@ -295,7 +295,7 @@ where
             obj: self.obj.into_bound(py),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads.clone(),
+            sparse_reads: self.sparse_reads,
             payload: PhantomData,
         }
     }
@@ -396,7 +396,7 @@ where
             obj: self.obj.unbind(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads.clone(),
+            sparse_reads: self.sparse_reads,
             payload: PhantomData,
         }
     }
