@@ -78,9 +78,9 @@ pub use aliases::{
 /// Use a [named alias](aliases) rather than spelling out the parameters.
 pub struct PyIO<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: bool> {
     obj: Py<PyAny>,
-    /// The smallest binary read made through `readinto` rather than `read`, decided once at
+    /// The smallest binary reads made through `readinto` rather than `read`, decided once at
     /// construction; see `readinto.rs`.
-    min_readinto: usize,
+    min_readinto: readinto::MinReadinto,
     /// Only used by binary reads.
     slow_reads: binary::SlowReads,
     // `fn() -> P` rather than `P` so the auto traits and variance come from `Py<PyAny>` alone
@@ -150,9 +150,9 @@ where
         Self::check_capabilities(&obj, is_io)?;
         Ok(Self {
             min_readinto: if is_io && READ && !P::IS_TEXT {
-                readinto::readinto_threshold(&obj)?
+                readinto::min_readinto(&obj)?
             } else {
-                usize::MAX
+                readinto::MinReadinto::NEVER
             },
             slow_reads: binary::SlowReads::default(),
             obj: obj.unbind(),
@@ -321,7 +321,7 @@ pub struct BoundPyIO<
     const FILENO: bool,
 > {
     obj: Bound<'py, PyAny>,
-    min_readinto: usize,
+    min_readinto: readinto::MinReadinto,
     slow_reads: binary::SlowReads,
     payload: PhantomData<fn() -> P>,
 }

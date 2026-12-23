@@ -62,13 +62,26 @@ fn raw_readers_use_readinto_only_from_32_kib() {
     Python::initialize();
     Python::attach(|py| {
         // `RawIOBase.read` hands `readinto` a bytearray; this crate hands it a memoryview.
-        let obj = reader(py, "RawIOBase", "[b'a', b'b', b'c']", "pass");
+        let events = "[b'a', b'b', b'c', b'd' * 32767, b'e' * 32768]";
+        let obj = reader(py, "RawIOBase", events, "pass");
         let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
         for size in [32767, 32768, 1 << 20] {
             file.read_bytes(size).unwrap();
         }
+        for size in [32767, 32768] {
+            file.read_bytes_exact(size).unwrap();
+        }
         let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
-        assert_eq!(targets, ["bytearray", "memoryview", "memoryview"]);
+        // From Python 3.15 on, `RawIOBase.read` is the faster one for a single call.
+        let once = if py.version_info() >= (3, 15) {
+            "bytearray"
+        } else {
+            "memoryview"
+        };
+        assert_eq!(
+            targets,
+            ["bytearray", once, once, "bytearray", "memoryview"]
+        );
     });
 }
 

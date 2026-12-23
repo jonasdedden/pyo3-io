@@ -19,7 +19,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// is inherited from `io.RawIOBase` or `io.BufferedIOBase`, which delegate to `readinto`,
     /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
     /// For `RawIOBase` that happens from 32 KiB, below which `readinto`'s per-call overhead
-    /// outweighs the copy. Which `read` the object inherits is checked once, when the wrapper
+    /// outweighs the copy, and only before Python 3.15, whose `read` makes no such copy. Which `read` the object inherits is checked once, when the wrapper
     /// is created.
     /// The result can outlive the reader.
     ///
@@ -33,7 +33,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     #[inline]
     pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
-        if size >= self.min_readinto {
+        if size >= self.min_readinto.once {
             return readinto::read_into_new(obj, size, false);
         }
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
@@ -54,7 +54,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// with [`io::ErrorKind::UnexpectedEof`]; what was read before an error is lost.
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
-        if size > 0 && size >= self.min_readinto {
+        if size > 0 && size >= self.min_readinto.exact {
             return readinto::read_into_new(obj, size, true);
         }
         let mut chunks = Vec::new();
@@ -230,7 +230,7 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// Fills `buf`, asking for all that is missing at once.
     #[inline]
     fn fill(&mut self, buf: &mut [u8]) -> io::Result<()> {
-        if buf.len() >= self.min_readinto {
+        if buf.len() >= self.min_readinto.exact {
             buf.copy_from_slice(self.read_bytes_exact(buf.len())?.as_bytes());
             return Ok(());
         }
@@ -327,8 +327,8 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
                     Some(_) => MAX_DOUBLED_READ,
                 };
                 size = (size * 2).min(max);
-            } else if size >= self.min_readinto {
-                // `readinto` zeroes all it asks for, and the next read likely only finds the end.
+            } else if size >= self.min_readinto.exact {
+                // All that is asked for gets allocated, and mostly zeroed, for `readinto`, and the next read likely only finds the end.
                 size = (len * 2).clamp(MIN_BULK_READ, size);
             }
         }
