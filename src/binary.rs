@@ -18,7 +18,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// copying, or an immutable snapshot of any other readable buffer. If the object's `read`
     /// is inherited from `io.RawIOBase` or `io.BufferedIOBase`, which delegate to `readinto`,
     /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
-    /// For `RawIOBase` that happens from 8 KiB, below which `readinto`'s per-call overhead
+    /// For `RawIOBase` that happens from 32 KiB, below which `readinto`'s per-call overhead
     /// outweighs the copy. Which `read` the object inherits is checked once, when the wrapper
     /// is created.
     /// The result can outlive the reader.
@@ -30,12 +30,19 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     ///
     /// To get exactly `size` bytes, use [`read_bytes_exact`](Self::read_bytes_exact). A
     /// detached reader can use these methods through [`bind`](crate::PyIO::bind).
+    #[inline]
     pub fn read_bytes(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
-        let (bytes, len) = self.read_chunk(size)?;
-        if len == bytes.as_bytes().len() {
-            return Ok(bytes);
+        let obj = self.as_py_object();
+        if size >= self.min_readinto {
+            return readinto::read_into_new(obj, size, false);
         }
-        Ok(PyBytes::new(bytes.py(), &bytes.as_bytes()[..len]))
+        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
+        let bytes = match result.cast_into::<PyBytes>() {
+            Ok(bytes) => bytes,
+            Err(err) => snapshot(&err.into_inner(), size)?,
+        };
+        check_size(bytes.as_bytes().len(), size)?;
+        Ok(bytes)
     }
 
     /// Returns exactly `size` bytes, reading until they have arrived and retrying
@@ -48,7 +55,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
         if size > 0 && size >= self.min_readinto {
-            return Ok(readinto::read_into_new(obj, size, true)?.0);
+            return readinto::read_into_new(obj, size, true);
         }
         let mut chunks = Vec::new();
         let mut got = 0;
@@ -67,23 +74,6 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
         let py = obj.py();
         let joined = PyBytes::new(py, b"").call_method1(intern!(py, "join"), (chunks,))?;
         Ok(joined.cast_into().map_err(PyErr::from)?)
-    }
-
-    /// One read of at most `size` bytes: a `bytes` whose first `len` bytes are the data.
-    #[inline]
-    fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
-        let obj = self.as_py_object();
-        if size >= self.min_readinto {
-            return readinto::read_into_new(obj, size, false);
-        }
-        let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
-        let bytes = match result.cast_into::<PyBytes>() {
-            Ok(bytes) => bytes,
-            Err(err) => snapshot(&err.into_inner(), size)?,
-        };
-        let len = bytes.as_bytes().len();
-        check_size(len, size)?;
-        Ok((bytes, len))
     }
 }
 
@@ -256,9 +246,10 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         if buf.is_empty() {
             return Ok(0);
         }
-        let (bytes, len) = self.read_chunk(buf.len())?;
-        buf[..len].copy_from_slice(&bytes.as_bytes()[..len]);
-        Ok(len)
+        let bytes = self.read_bytes(buf.len())?;
+        let bytes = bytes.as_bytes();
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
     }
 
     /// Std's contract, but asking a source that is not local for all of `buf` at once.
@@ -311,15 +302,16 @@ impl<const WRITE: bool, const SEEK: bool, const FILENO: bool> Read
         let mut first_pace = None;
         loop {
             let asked = Instant::now();
-            let (bytes, len) = match self.read_chunk(size) {
+            let bytes = match self.read_bytes(size) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 result => result?,
             };
+            let len = bytes.as_bytes().len();
             if len == 0 {
                 return Ok(out.len() - start);
             }
             let elapsed = asked.elapsed();
-            out.extend_from_slice(&bytes.as_bytes()[..len]);
+            out.extend_from_slice(bytes.as_bytes());
             let read = out.len() - start;
             if first_pace.is_none()
                 && ((slow_reads.is_slow_after(elapsed) && !self.is_stream())
