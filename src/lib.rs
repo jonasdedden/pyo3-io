@@ -85,7 +85,7 @@ pub struct PyIO<P, const READ: bool, const WRITE: bool, const SEEK: bool, const 
     slow_reads: binary::SlowReads,
     /// Shared with clones and bound forms, as [`read_bytes`](BoundPyIO::read_bytes) does not
     /// need `&mut self`.
-    sparse_reads: binary::SparseReads,
+    spare_buffer: readinto::SpareBuffer,
     // `fn() -> P` rather than `P` so the auto traits and variance come from `Py<PyAny>` alone
     payload: PhantomData<fn() -> P>,
 }
@@ -115,7 +115,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
             obj: self.obj.clone_ref(py),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads.clone(),
+            spare_buffer: self.spare_buffer.clone(),
             payload: PhantomData,
         })
     }
@@ -160,7 +160,7 @@ where
         Ok(Self {
             min_readinto,
             slow_reads: binary::SlowReads::default(),
-            sparse_reads: binary::SparseReads::new(min_readinto),
+            spare_buffer: readinto::SpareBuffer::new(min_readinto),
             obj: obj.unbind(),
             payload: PhantomData,
         })
@@ -266,7 +266,7 @@ where
             obj: self.obj.bind(py).clone(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads.clone(),
+            spare_buffer: self.spare_buffer.clone(),
             payload: PhantomData,
         }
     }
@@ -277,7 +277,7 @@ where
             obj: self.obj.into_bound(py),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads,
+            spare_buffer: self.spare_buffer,
             payload: PhantomData,
         }
     }
@@ -331,7 +331,7 @@ pub struct BoundPyIO<
     obj: Bound<'py, PyAny>,
     min_readinto: usize,
     slow_reads: binary::SlowReads,
-    sparse_reads: binary::SparseReads,
+    spare_buffer: readinto::SpareBuffer,
     payload: PhantomData<fn() -> P>,
 }
 
@@ -356,7 +356,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
             obj: self.obj.clone(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads.clone(),
+            spare_buffer: self.spare_buffer.clone(),
             payload: PhantomData,
         }
     }
@@ -378,7 +378,7 @@ where
             obj: self.obj.unbind(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
-            sparse_reads: self.sparse_reads,
+            spare_buffer: self.spare_buffer,
             payload: PhantomData,
         }
     }
