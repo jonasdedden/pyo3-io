@@ -62,13 +62,51 @@ fn raw_readers_use_readinto_only_from_8_kib() {
     Python::initialize();
     Python::attach(|py| {
         // `RawIOBase.read` hands `readinto` a bytearray; this crate hands it a memoryview.
-        let obj = reader(py, "RawIOBase", "[b'a', b'b', b'c']", "pass");
+        let events = "[b'x' * n for n in (8191, 8192, 1 << 20)]";
+        let obj = reader(py, "RawIOBase", events, "pass");
         let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
         for size in [8191, 8192, 1 << 20] {
             file.read_bytes(size).unwrap();
         }
         let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
         assert_eq!(targets, ["bytearray", "memoryview", "memoryview"]);
+    });
+}
+
+/// `readinto` needs a zeroed buffer, which costs far more than a read that returns little.
+#[test]
+fn raw_readers_use_read_after_one_that_returned_little() {
+    const SIZE: usize = 1 << 20;
+    Python::initialize();
+    Python::attach(|py| {
+        let events = "[b'x' * n for n in (1400, 1400, 1 << 20, 1 << 20, 1400)]";
+        for through_std in [false, true] {
+            let obj = reader(py, "RawIOBase", events, "pass");
+            let mut file = PyBinaryRead::py_new(obj.clone()).unwrap();
+            let bound = file.bind(py);
+            let mut buf = vec![0; SIZE];
+            let mut read = || {
+                if through_std {
+                    file.read(&mut buf).unwrap()
+                } else {
+                    // Remembered even if every read binds anew.
+                    file.bind(py).read_bytes(SIZE).unwrap().as_bytes().len()
+                }
+            };
+            assert_eq!([(); 4].map(|()| read()), [1400, 1400, SIZE, SIZE]);
+            // Also shared with what was bound before. The end of the file changes nothing.
+            assert_eq!(bound.read_bytes(SIZE).unwrap().as_bytes().len(), 1400);
+            assert!(bound.read_bytes(SIZE).unwrap().as_bytes().is_empty());
+            assert!(bound.read_bytes(SIZE).unwrap().as_bytes().is_empty());
+            let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
+            let (read, readinto) = ("bytearray", "memoryview");
+            assert_eq!(
+                targets,
+                [readinto, read, read, readinto, readinto, read, read]
+            );
+            // Always asks for all of it.
+            assert_eq!(sizes(&obj), [SIZE; 7]);
+        }
     });
 }
 
