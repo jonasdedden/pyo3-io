@@ -58,13 +58,13 @@ fn raw_and_buffered_readers_without_read_go_through_readinto() {
 }
 
 #[test]
-fn raw_readers_use_readinto_only_from_32_kib() {
+fn raw_readers_use_readinto_only_from_8_kib() {
     Python::initialize();
     Python::attach(|py| {
         // `RawIOBase.read` hands `readinto` a bytearray; this crate hands it a memoryview.
         let obj = reader(py, "RawIOBase", "[b'a', b'b', b'c']", "pass");
         let file = PyBinaryRead::py_new(obj.clone()).unwrap().into_bound(py);
-        for size in [32767, 32768, 1 << 20] {
+        for size in [8191, 8192, 1 << 20] {
             file.read_bytes(size).unwrap();
         }
         let targets: Vec<String> = obj.getattr("targets").unwrap().extract().unwrap();
@@ -93,7 +93,7 @@ on_instance.read = on_class.read
         for name in ["on_class", "on_instance"] {
             let file = PyBinaryRead::py_new(eval(py, code, name)).unwrap();
             // Large enough that an inherited `read` would be bypassed.
-            let bytes = file.bind(py).read_bytes(1 << 20).unwrap();
+            let bytes = file.bind(py).read_bytes(8192).unwrap();
             assert_eq!(bytes.as_bytes(), b"via read", "{name}");
         }
     });

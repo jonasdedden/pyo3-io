@@ -1,7 +1,11 @@
 //! Reading through `readinto` for objects whose `read` is inherited from `io.RawIOBase` or
-//! `io.BufferedIOBase`. `RawIOBase.read(n)` zero-fills a `bytearray(n)`, calls `readinto` and
-//! copies the result into a new `bytes`; calling `readinto` on a fresh `bytes` skips the second
-//! allocation and the copy.
+//! `io.BufferedIOBase`. `RawIOBase.read(n)` calls `readinto` on a `bytearray(n)` and copies
+//! the result into a new `bytes`; calling `readinto` on a fresh `bytes` skips the second allocation
+//! and the copy.
+//!
+//! Python 3.15 no longer makes that copy, but its `read` still hands over a `bytearray`. Assigning to
+//! a slice of one, as in `b[:n] = data`, first copies `data`, which a `memoryview` does not. Large
+//! reads of an object that does so can take several times as long through `read`.
 //!
 //! `readinto` gets the writable `memoryview` of an `io.BytesIO`, whose `getvalue()` then returns
 //! the `bytes` underneath without copying it. `BytesIO` refuses to be resized while a view of it
@@ -17,9 +21,9 @@ use pyo3::types::{PyBytes, PySlice, PyType};
 use std::io;
 
 /// The smallest request worth reading through `readinto` when `read` is `RawIOBase.read`. The
-/// `BytesIO` and its view cost about 0.3 µs a call; `RawIOBase.read`'s extra allocation and copy
-/// cost as much near 32 KiB.
-const MIN_RAW_READINTO: usize = 32 * 1024;
+/// `BytesIO` and its view cost about 0.2 µs a call; `RawIOBase.read`'s extra allocation and copy
+/// cost as much between 8 and 16 KiB.
+const MIN_RAW_READINTO: usize = 8 * 1024;
 
 /// The smallest request to read through `readinto` rather than `read`; `usize::MAX` for never.
 ///
@@ -54,12 +58,13 @@ pub(crate) fn readinto_threshold(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
 }
 
 /// Calls `readinto` on a new buffer of `size` bytes: once, or until it is full if `exact`
-/// (retrying `Interrupted`, failing with `UnexpectedEof` at EOF). Returns the part it filled.
+/// (retrying `Interrupted`, failing with `UnexpectedEof` at EOF). Returns the buffer and how much of
+/// it was filled.
 pub(crate) fn read_into_new<'py>(
     obj: &Bound<'py, PyAny>,
     size: usize,
     exact: bool,
-) -> io::Result<Bound<'py, PyBytes>> {
+) -> io::Result<(Bound<'py, PyBytes>, usize)> {
     static BYTES_IO: PyOnceLock<Py<PyType>> = PyOnceLock::new();
     let py = obj.py();
     // Passed on without keeping a reference: `BytesIO` copies a `bytes` that is shared before
@@ -69,10 +74,12 @@ pub(crate) fn read_into_new<'py>(
     let buffer = BYTES_IO.import(py, "io", "BytesIO")?.call1((zeros,))?;
     let view = buffer.call_method0(intern!(py, "getbuffer"))?;
     let filled = fill(obj, &view, size, exact);
-    // Fails only if something still exports `view`; `truncate` below catches that too.
+    // Fails only if something still exports `view`; `truncate` below notices that too.
     let _ = view.call_method0(intern!(py, "release"));
     let filled = filled?;
-    if let Err(err) = buffer.call_method1(intern!(py, "truncate"), (filled,)) {
+    // Keeps the size, but fails while a view exists. Shrinking to `filled` would give the memory back
+    // to the system, and the next read would pay for that in page faults.
+    if let Err(err) = buffer.call_method1(intern!(py, "truncate"), (size,)) {
         return Err(if err.is_instance_of::<PyBufferError>(py) {
             Error::RetainedBuffer.into()
         } else {
@@ -80,7 +87,7 @@ pub(crate) fn read_into_new<'py>(
         });
     }
     let bytes = buffer.call_method0(intern!(py, "getvalue"))?;
-    Ok(bytes.cast_into().map_err(PyErr::from)?)
+    Ok((bytes.cast_into().map_err(PyErr::from)?, filled))
 }
 
 fn fill(

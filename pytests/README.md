@@ -127,10 +127,11 @@ per case with the input already in place.
 
 The `readinto-only` source is an `io.RawIOBase` subclass that implements only `readinto`, using
 `os.readv` on an unbuffered temporary file. Its inherited `read` copies through a `bytearray`.
-From 32 KiB, the crate calls `readinto` on a fresh `io.BytesIO` instead, and takes the `bytes` out
+From 8 KiB, the crate calls `readinto` on a fresh `io.BytesIO` instead, and takes the `bytes` out
 of it without a copy. Below that, creating the `BytesIO` and its view costs more than the copy it
-saves: about 0.3 µs a call. The 16 MiB results below come from the same session as the table above,
-when the crate exported the `bytes` through a buffer of its own, which was as fast at this size:
+saves: about 0.2 µs a call, with parity between 8 and 16 KiB. The 16 MiB results below come from
+the same session as the table above, when the crate exported the `bytes` through a buffer of its
+own, which was as fast at this size:
 
 | `readinto-only`, one 16 MiB range | CPU | peak RSS growth |
 |---|---:|---:|
