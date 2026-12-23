@@ -129,9 +129,7 @@ The `readinto-only` source is an `io.RawIOBase` subclass that implements only `r
 `os.readv` on an unbuffered temporary file. Its inherited `read` copies through a `bytearray`.
 From 32 KiB, the crate calls `readinto` on a fresh `io.BytesIO` instead, and takes the `bytes` out
 of it without a copy. Below that, creating the `BytesIO` and its view costs more than the copy it
-saves: about 0.3 µs a call. From Python 3.15 on, `RawIOBase.read` makes no such copy, so only reads
-that must fill the whole range still use `readinto`, which fills one buffer over several short
-reads. The 16 MiB results below come from the same session as the table above,
+saves: about 0.3 µs a call. The 16 MiB results below come from the same session as the table above,
 when the crate exported the `bytes` through a buffer of its own, which was as fast at this size:
 
 | `readinto-only`, one 16 MiB range | CPU | peak RSS growth |

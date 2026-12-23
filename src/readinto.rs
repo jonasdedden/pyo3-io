@@ -1,7 +1,7 @@
 //! Reading through `readinto` for objects whose `read` is inherited from `io.RawIOBase` or
 //! `io.BufferedIOBase`. `RawIOBase.read(n)` zero-fills a `bytearray(n)`, calls `readinto` and
 //! copies the result into a new `bytes`; calling `readinto` on a fresh `bytes` skips the second
-//! allocation and the copy. From Python 3.15 on, `RawIOBase.read` needs neither.
+//! allocation and the copy.
 //!
 //! `readinto` gets the writable `memoryview` of an `io.BytesIO`, whose `getvalue()` then returns
 //! the `bytes` underneath without copying it. `BytesIO` refuses to be resized while a view of it
@@ -21,35 +21,12 @@ use std::io;
 /// cost as much near 32 KiB.
 const MIN_RAW_READINTO: usize = 32 * 1024;
 
-/// The smallest requests to read through `readinto` rather than `read`; `usize::MAX` for never.
-#[derive(Clone, Copy)]
-pub(crate) struct MinReadinto {
-    /// For a single call.
-    pub(crate) once: usize,
-    /// For filling the whole request, however many calls that takes.
-    pub(crate) exact: usize,
-}
-
-impl MinReadinto {
-    pub(crate) const NEVER: Self = Self::from(usize::MAX);
-
-    const fn from(size: usize) -> Self {
-        Self {
-            once: size,
-            exact: size,
-        }
-    }
-}
-
-/// Which reads of `obj` go through `readinto`.
+/// The smallest request to read through `readinto` rather than `read`; `usize::MAX` for never.
 ///
 /// `io.RawIOBase.read` delegates to `readinto`, so `readinto` is used from
-/// [`MIN_RAW_READINTO`]. From Python 3.15 on that `read` is faster for a single call, but not for
-/// several short ones, whose results have to be joined. `io.BufferedIOBase.read` raises, so
-/// `readinto` is always used.
-pub(crate) fn min_readinto(obj: &Bound<'_, PyAny>) -> PyResult<MinReadinto> {
+/// [`MIN_RAW_READINTO`]. `io.BufferedIOBase.read` raises, so `readinto` is always used.
+pub(crate) fn readinto_threshold(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
     static INHERITED_READS: PyOnceLock<[Py<PyAny>; 2]> = PyOnceLock::new();
-    static RAW: PyOnceLock<MinReadinto> = PyOnceLock::new();
     let py = obj.py();
     let name = intern!(py, "read");
     let [raw, buffered] = INHERITED_READS.get_or_try_init(py, || {
@@ -58,27 +35,21 @@ pub(crate) fn min_readinto(obj: &Bound<'_, PyAny>) -> PyResult<MinReadinto> {
         PyResult::Ok([read("RawIOBase")?, read("BufferedIOBase")?])
     })?;
     let Ok(read) = obj.get_type().getattr(name) else {
-        return Ok(MinReadinto::NEVER);
+        return Ok(usize::MAX);
     };
-    let min = if read.is(raw) {
-        *RAW.get_or_init(py, || {
-            let mut min = MinReadinto::from(MIN_RAW_READINTO);
-            if py.version_info() >= (3, 15) {
-                min.once = usize::MAX;
-            }
-            min
-        })
+    let threshold = if read.is(raw) {
+        MIN_RAW_READINTO
     } else if read.is(buffered) {
-        MinReadinto::from(0)
+        0
     } else {
-        return Ok(MinReadinto::NEVER);
+        return Ok(usize::MAX);
     };
     // A `read` set on the instance wins over the inherited one.
     let inherited = read.call_method1(intern!(py, "__get__"), (obj,))?;
     Ok(if obj.getattr(name)?.eq(inherited)? {
-        min
+        threshold
     } else {
-        MinReadinto::NEVER
+        usize::MAX
     })
 }
 
