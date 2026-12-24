@@ -83,6 +83,9 @@ pub struct PyIO<P, const READ: bool, const WRITE: bool, const SEEK: bool, const 
     min_readinto: usize,
     /// Only used by binary reads.
     slow_reads: binary::SlowReads,
+    /// Shared with clones and bound forms, as [`read_bytes`](BoundPyIO::read_bytes) does not
+    /// need `&mut self`.
+    spare_buffer: readinto::SpareBuffer,
     // `fn() -> P` rather than `P` so the auto traits and variance come from `Py<PyAny>` alone
     payload: PhantomData<fn() -> P>,
 }
@@ -112,6 +115,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
             obj: self.obj.clone_ref(py),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
+            spare_buffer: self.spare_buffer.clone(),
             payload: PhantomData,
         })
     }
@@ -148,13 +152,15 @@ where
             Self::check_payload(&obj)?;
         }
         Self::check_capabilities(&obj, is_io)?;
+        let min_readinto = if is_io && READ && !P::IS_TEXT {
+            readinto::readinto_threshold(&obj)?
+        } else {
+            usize::MAX
+        };
         Ok(Self {
-            min_readinto: if is_io && READ && !P::IS_TEXT {
-                readinto::readinto_threshold(&obj)?
-            } else {
-                usize::MAX
-            },
+            min_readinto,
             slow_reads: binary::SlowReads::default(),
+            spare_buffer: readinto::SpareBuffer::new(min_readinto),
             obj: obj.unbind(),
             payload: PhantomData,
         })
@@ -260,6 +266,7 @@ where
             obj: self.obj.bind(py).clone(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
+            spare_buffer: self.spare_buffer.clone(),
             payload: PhantomData,
         }
     }
@@ -270,6 +277,7 @@ where
             obj: self.obj.into_bound(py),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
+            spare_buffer: self.spare_buffer,
             payload: PhantomData,
         }
     }
@@ -323,6 +331,7 @@ pub struct BoundPyIO<
     obj: Bound<'py, PyAny>,
     min_readinto: usize,
     slow_reads: binary::SlowReads,
+    spare_buffer: readinto::SpareBuffer,
     payload: PhantomData<fn() -> P>,
 }
 
@@ -347,6 +356,7 @@ impl<P, const READ: bool, const WRITE: bool, const SEEK: bool, const FILENO: boo
             obj: self.obj.clone(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
+            spare_buffer: self.spare_buffer.clone(),
             payload: PhantomData,
         }
     }
@@ -368,6 +378,7 @@ where
             obj: self.obj.unbind(),
             min_readinto: self.min_readinto,
             slow_reads: self.slow_reads,
+            spare_buffer: self.spare_buffer,
             payload: PhantomData,
         }
     }

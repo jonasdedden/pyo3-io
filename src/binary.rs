@@ -20,7 +20,8 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     /// `readinto` is called on a new `bytes` instead, saving the copy `RawIOBase.read` makes.
     /// For `RawIOBase` that happens from 8 KiB, below which `readinto`'s per-call overhead
     /// outweighs the copy. Which `read` the object inherits is checked once, when the wrapper
-    /// is created.
+    /// is created. If less than `size` bytes arrive, a buffer of up to 16 MiB is kept for the next
+    /// read, until one fills it or finds the end of the file.
     /// The result can outlive the reader.
     ///
     /// `None` maps to [`io::ErrorKind::WouldBlock`], non-buffers and oversized results to
@@ -48,7 +49,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     pub fn read_bytes_exact(&self, size: usize) -> io::Result<Bound<'py, PyBytes>> {
         let obj = self.as_py_object();
         if size > 0 && size >= self.min_readinto {
-            return Ok(readinto::read_into_new(obj, size, true)?.0);
+            return readinto::read_exact(obj, size);
         }
         let mut chunks = Vec::new();
         let mut got = 0;
@@ -74,7 +75,7 @@ impl<'py, const WRITE: bool, const SEEK: bool, const FILENO: bool>
     fn read_chunk(&self, size: usize) -> io::Result<(Bound<'py, PyBytes>, usize)> {
         let obj = self.as_py_object();
         if size >= self.min_readinto {
-            return readinto::read_into_new(obj, size, false);
+            return readinto::read_once(obj, size, &self.spare_buffer);
         }
         let result = obj.call_method1(intern!(obj.py(), "read"), (size,))?;
         let bytes = match result.cast_into::<PyBytes>() {
